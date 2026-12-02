@@ -8,54 +8,55 @@ PF.VendorDatabase = {}
 -- using base price is conservative and safe, while MERCHANT_SHOW updates exact discounted price).
 local STATIC_VENDOR_BUY_PRICES = {
     -- Threads & Curing (Tailoring / Leatherworking)
-    [2320]  = { price = 10,     name = "Coarse Thread" },
-    [2321]  = { price = 100,    name = "Fine Thread" },
-    [4291]  = { price = 500,    name = "Silken Thread" },
-    [8343]  = { price = 2000,   name = "Heavy Silken Thread" },
-    [14341] = { price = 5000,   name = "Rune Thread" },
-    [4289]  = { price = 50,     name = "Salt" },
+    [2320]  = { price = 10,     name = "Coarse Thread",           vendor = "Tailoring / Trade Supplies Vendor" },
+    [2321]  = { price = 100,    name = "Fine Thread",             vendor = "Tailoring / Trade Supplies Vendor" },
+    [4291]  = { price = 500,    name = "Silken Thread",           vendor = "Tailoring / Trade Supplies Vendor" },
+    [8343]  = { price = 2000,   name = "Heavy Silken Thread",     vendor = "Tailoring / Trade Supplies Vendor" },
+    [14341] = { price = 5000,   name = "Rune Thread",             vendor = "Tailoring / Trade Supplies Vendor" },
+    [4289]  = { price = 50,     name = "Salt",                    vendor = "Leatherworking / Trade Supplies Vendor" },
 
     -- Dyes & Bleach
-    [2324]  = { price = 25,     name = "Bleach" },
-    [2604]  = { price = 50,     name = "Red Dye" },
-    [6260]  = { price = 50,     name = "Blue Dye" },
-    [2605]  = { price = 100,    name = "Green Dye" },
-    [4340]  = { price = 350,    name = "Gray Dye" },
-    [4341]  = { price = 500,    name = "Yellow Dye" },
-    [6261]  = { price = 1000,   name = "Orange Dye" },
-    [2325]  = { price = 1000,   name = "Black Dye" },
-    [4342]  = { price = 2500,   name = "Purple Dye" },
-    [10290] = { price = 2500,   name = "Pink Dye" },
+    [2324]  = { price = 25,     name = "Bleach",                  vendor = "Tailoring Supplies Vendor" },
+    [2604]  = { price = 50,     name = "Red Dye",                 vendor = "Tailoring Supplies Vendor" },
+    [6260]  = { price = 50,     name = "Blue Dye",                vendor = "Tailoring Supplies Vendor" },
+    [2605]  = { price = 100,    name = "Green Dye",               vendor = "Tailoring Supplies Vendor" },
+    [4340]  = { price = 350,    name = "Gray Dye",                vendor = "Tailoring / Leatherworking Vendor" },
+    [4341]  = { price = 500,    name = "Yellow Dye",              vendor = "Tailoring Supplies Vendor" },
+    [6261]  = { price = 1000,   name = "Orange Dye",              vendor = "Tailoring Supplies Vendor" },
+    [2325]  = { price = 1000,   name = "Black Dye",               vendor = "Tailoring / Leatherworking Vendor" },
+    [4342]  = { price = 2500,   name = "Purple Dye",              vendor = "Tailoring Supplies Vendor" },
+    [10290] = { price = 2500,   name = "Pink Dye",                vendor = "Tailoring Supplies Vendor" },
 
     -- Flux, Coal, Wood, Stocks (Blacksmithing / Engineering / Enchanting)
-    [2880]  = { price = 100,    name = "Weak Flux" },
-    [3466]  = { price = 2000,   name = "Strong Flux" },
-    [18567] = { price = 150000, name = "Elemental Flux" },
-    [3857]  = { price = 500,    name = "Coal" },
-    [4470]  = { price = 38,     name = "Simple Wood" },
-    [11291] = { price = 4500,   name = "Star Wood" },
-    [4399]  = { price = 2000,   name = "Wooden Stock" },
-    [4400]  = { price = 2000,   name = "Heavy Stock" },
-    [6217]  = { price = 124,    name = "Copper Rod" },
-    [10647] = { price = 2000,   name = "Engineer's Ink" },
-    [10648] = { price = 15,     name = "Blank Parchment" },
+    [2880]  = { price = 100,    name = "Weak Flux",               vendor = "Blacksmithing / Engineering Vendor" },
+    [3466]  = { price = 2000,   name = "Strong Flux",             vendor = "Blacksmithing Supplies Vendor" },
+    [18567] = { price = 150000, name = "Elemental Flux",          vendor = "Blacksmithing Supplies Vendor" },
+    [3857]  = { price = 500,    name = "Coal",                    vendor = "Blacksmithing / Mining Vendor" },
+    [4470]  = { price = 38,     name = "Simple Wood",             vendor = "Enchanting / Trade Goods Vendor" },
+    [11291] = { price = 4500,   name = "Star Wood",               vendor = "Enchanting Supplies Vendor" },
+    [4399]  = { price = 2000,   name = "Wooden Stock",            vendor = "Engineering Supplies Vendor" },
+    [4400]  = { price = 2000,   name = "Heavy Stock",             vendor = "Engineering Supplies Vendor" },
+    [6217]  = { price = 124,    name = "Copper Rod",              vendor = "Enchanting Supplies Vendor" },
+    [10647] = { price = 2000,   name = "Engineer's Ink",          vendor = "Engineering Supplies Vendor" },
+    [10648] = { price = 15,     name = "Blank Parchment",         vendor = "Trade / Engineering Supplies Vendor" },
 
     -- Vials (Alchemy - unit price per 1 vial)
-    [3371]  = { price = 4,      name = "Empty Vial" },
-    [3372]  = { price = 40,     name = "Leaded Vial" },
-    [8925]  = { price = 500,    name = "Crystal Vial" },
-    [18256] = { price = 3000,   name = "Imbued Vial" },
+    [3371]  = { price = 4,      name = "Empty Vial",              vendor = "Alchemy Supplies Vendor" },
+    [3372]  = { price = 40,     name = "Leaded Vial",             vendor = "Alchemy Supplies Vendor" },
+    [8925]  = { price = 500,    name = "Crystal Vial",            vendor = "Alchemy Supplies Vendor" },
+    [18256] = { price = 3000,   name = "Imbued Vial",             vendor = "Alchemy Supplies Vendor" },
 
     -- Cooking Spices & Vendor Beverages
-    [2678]  = { price = 10,     name = "Mild Spices" },
-    [2692]  = { price = 40,     name = "Hot Spices" },
-    [3713]  = { price = 160,    name = "Soothing Spices" },
-    [159]   = { price = 5,      name = "Refreshing Spring Water" },
-    [1179]  = { price = 25,     name = "Ice Cold Milk" },
-    [2894]  = { price = 50,     name = "Rhapsody Malt" },
-    [2596]  = { price = 120,    name = "Skin of Dwarven Stout" },
-    [2593]  = { price = 150,    name = "Flask of Stormwind Tawny" },
-    [2594]  = { price = 1500,   name = "Flagon of Dwarven Honeymead" },
+    [2678]  = { price = 10,     name = "Mild Spices",             vendor = "Cooking / General Goods Vendor" },
+    [2692]  = { price = 40,     name = "Hot Spices",              vendor = "Cooking Supplies Vendor" },
+    [3713]  = { price = 160,    name = "Soothing Spices",         vendor = "Cooking Supplies Vendor" },
+    [2665]  = { price = 10,     name = "Stormwind Seasoning Herbs", vendor = "Cooking Supplies Vendor" },
+    [159]   = { price = 5,      name = "Refreshing Spring Water", vendor = "Innkeeper / General Goods Vendor" },
+    [1179]  = { price = 25,     name = "Ice Cold Milk",           vendor = "Innkeeper / General Goods Vendor" },
+    [2894]  = { price = 50,     name = "Rhapsody Malt",           vendor = "Cooking / Innkeeper Vendor" },
+    [2596]  = { price = 120,    name = "Skin of Dwarven Stout",   vendor = "Innkeeper Vendor" },
+    [2593]  = { price = 150,    name = "Flask of Stormwind Tawny", vendor = "Innkeeper Vendor" },
+    [2594]  = { price = 1500,   name = "Flagon of Dwarven Honeymead", vendor = "Innkeeper Vendor" },
 }
 
 -- Seed metadata for common Classic / Forever materials, enchanting mats, and crafted items
@@ -248,17 +249,30 @@ end
 
 function PF.VendorDatabase.GetVendorBuyPrice(itemId)
     if not itemId or itemId <= 0 then return nil end
+    local staticEntry = STATIC_VENDOR_BUY_PRICES[itemId]
     if Profitable_DB and Profitable_DB.vendorBuyPrices and Profitable_DB.vendorBuyPrices[itemId] then
         local dynamicPrice = Profitable_DB.vendorBuyPrices[itemId]
         if type(dynamicPrice) == "number" and dynamicPrice > 0 then
-            return dynamicPrice
+            return dynamicPrice, staticEntry
         end
     end
-    local staticEntry = STATIC_VENDOR_BUY_PRICES[itemId]
     if staticEntry and staticEntry.price and staticEntry.price > 0 then
-        return staticEntry.price
+        return staticEntry.price, staticEntry
     end
     return nil
+end
+
+function PF.VendorDatabase.GetVendorInfo(itemId)
+    if not itemId or itemId <= 0 then return nil end
+    local price = PF.VendorDatabase.GetVendorBuyPrice(itemId)
+    if not price then return nil end
+    local staticEntry = STATIC_VENDOR_BUY_PRICES[itemId]
+    return {
+        itemId = itemId,
+        price = price,
+        name = (staticEntry and staticEntry.name) or string.format("Item #%d", itemId),
+        vendor = (staticEntry and staticEntry.vendor) or "NPC Trade Supplies Vendor",
+    }
 end
 
 function PF.VendorDatabase.IsVendorReagent(itemId)

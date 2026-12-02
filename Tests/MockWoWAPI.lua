@@ -117,6 +117,8 @@ _G.CreateFrame = function(frameType, name, parent, template)
     function frame:StopMovingOrSizing() end
     function frame:SetText(t) self.text = t end
     function frame:GetText() return self.text end
+    function frame:SetChecked(v) self.checked = (v == true) end
+    function frame:GetChecked() return self.checked == true end
     function frame:Show() self.shown = true end
     function frame:Hide() self.shown = false end
     function frame:IsShown() return self.shown end

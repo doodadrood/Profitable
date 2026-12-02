@@ -13,10 +13,13 @@ require("Utils.Formatter")
 require("Data.VendorDatabase")
 require("Data.DisenchantDatabase")
 require("Data.RecipeDatabase")
+require("Data.ReputationDatabase")
 require("Modules.RecipeScanner")
 require("Modules.MarketFeed")
 require("Modules.AuctionatorSource")
 require("Modules.OpportunityEngine")
+require("Modules.LevelingEngine")
+require("Modules.ReputationEngine")
 require("Modules.AHVerifier")
 require("UI.DetailWindow")
 require("UI.SideWindow")
@@ -1143,7 +1146,7 @@ do
         },
     }
     _G.PF.LoadConfig(legacyV1DB)
-    Assert(legacyV1DB.version == 4 and legacyV1DB.settings.marketFeedVerifySkipSeconds == 0, "v1 -> v4 migration resets legacy marketFeedVerifySkipSeconds (7200 -> 0)")
+    Assert(legacyV1DB.version == 5 and legacyV1DB.settings.marketFeedVerifySkipSeconds == 0, "v1 -> v5 migration resets legacy marketFeedVerifySkipSeconds (7200 -> 0)")
 
     -- 21B. Modern C_TradeSkillUI per-recipe profession resolution (immune to window-switch race conditions)
     _G.GetNumTradeSkills = function() return 0 end -- Force modern C_TradeSkillUI path
@@ -1612,7 +1615,7 @@ do
         activePlay = { id = "VENDOR:253664", itemId = 253664 },
     }
     _G.PF.LoadConfig(legacyV2DB)
-    Assert(legacyV2DB.version == 4, "v2 -> v4 migration upgrades config version to 4")
+    Assert(legacyV2DB.version == 5, "v2 -> v5 migration upgrades config version to 5")
     Assert(next(legacyV2DB.orderBookCache) == nil, "v2 -> v3 migration flushes poisoned orderBookCache")
     Assert(_G.PCF_DB.prices[253664] == nil and legacyV2DB.embeddedPCF.prices[253664] == nil, "v2 -> v3 migration purges tainted PCF Sniff / Profitable Live entries")
     Assert(_G.PCF_DB.prices[2589] and _G.PCF_DB.prices[2589].minBuyout == 15, "v2 -> v3 migration preserves intact PCF Full Scan prices")
@@ -3043,7 +3046,7 @@ do
         activePlay = staleTurtleOpp,
     }
     _G.PF.LoadConfig(legacyV3DB)
-    Assert(legacyV3DB.version == 4, "v3 -> v4 migration upgrades config version to 4")
+    Assert(legacyV3DB.version == 5, "v3 -> v5 migration upgrades config version to 5")
     Assert(#legacyV3DB.lastTopPlays == 0 and #legacyV3DB.lastHonorableMentions == 0 and legacyV3DB.activePlay == nil,
         "v3 -> v4 migration flushes stale cached plays")
     Assert(legacyV3DB.settings.customBudgetCopper == 50000 and legacyV3DB.charRecipes["Tester-Forever"]["10630:Turtle Scale Helm"] ~= nil,
@@ -3626,5 +3629,9 @@ do
 
     _G.issecretvalue = origIsSecret
 end
+
+-- 35. Unified 3-Tab Profit / Leveling / Reputation & Currency Test Suite
+local RunUnifiedTabsTests = require("Tests.Test_UnifiedTabs")
+RunUnifiedTabsTests(Assert, Mock)
 
 print("\nAll Profitable test assertions passed successfully!")

@@ -28,10 +28,20 @@ local MAX_VERIFY_QUEUE = 25
 local orderBookRevision = 0
 local lastEvaluatedPool = nil
 local lastPoolSignature = nil
+local lastLevelingPool = nil
+local lastLevelingPoolSignature = nil
+local activeVerifyMode = "PROFIT"
+local activeVerifySkillLine = nil
+
+function PF.AHVerifier.GetOrderBookRevision()
+    return orderBookRevision
+end
 
 function PF.AHVerifier.InvalidateEvaluatedPool()
     lastEvaluatedPool = nil
     lastPoolSignature = nil
+    lastLevelingPool = nil
+    lastLevelingPoolSignature = nil
 end
 
 -- Active / Pending Default AH UI Purchase State
@@ -497,12 +507,239 @@ function PF.AHVerifier.RefreshForSnoozeChange()
     return topPlays, honorableMentions, false
 end
 
+local function BuildLevelingPoolSignature(skillLine)
+    local settings = (Profitable_DB and Profitable_DB.settings) or {}
+    local ahStatus, ahInfo = (PF.GetAHDataStatus and PF.GetAHDataStatus()) or "FRESH", nil
+    local effBudget = (PF.GetEffectiveBudget and PF.GetEffectiveBudget()) or 0
+    local rank = PF.RecipeScanner and PF.RecipeScanner.GetProfessionSkill and PF.RecipeScanner.GetProfessionSkill(skillLine) or 0
+    return {
+        skillLine = skillLine,
+        rank = rank,
+        budget = effBudget,
+        topCount = settings.topCount or 5,
+        targetMode = settings.levelingTargetMode or "MILESTONE",
+        targetSkillRank = tonumber(settings.levelingTargetSkillRank) or 0,
+        customTargetSkill = tonumber(settings.levelingCustomTargetSkill) or 75,
+        recoveryMode = settings.levelingRecoveryMode or "VENDOR",
+        profitableOnly = (settings.levelingProfitableOnly == true),
+        riskTolerance = settings.levelingRiskTolerance or "SAFE",
+        includeTrainer = (settings.includeTrainerRecipes ~= false),
+        includeVendor = (settings.includeVendorArbitrage ~= false),
+        buyoutOnly = (settings.buyoutOnly ~= false),
+        priceSource = PF.GetPriceSourceMode and PF.GetPriceSourceMode() or "AUTO",
+        ahStatus = ahStatus,
+        ahTs = (ahInfo and ahInfo.lastScanTimestamp) or 0,
+        ahItems = (ahInfo and ahInfo.itemCount) or 0,
+        orderBookRev = orderBookRevision,
+        recipeRev = (PF.RecipeScanner and PF.RecipeScanner.GetCacheRevision and PF.RecipeScanner.GetCacheRevision()) or 0,
+    }
+end
+
+function PF.AHVerifier.StoreLevelingEvaluatedPool(skillLine, evaluatedPool)
+    if type(evaluatedPool) == "table" then
+        lastLevelingPool = evaluatedPool
+        lastLevelingPoolSignature = BuildLevelingPoolSignature(skillLine)
+    end
+end
+
+function PF.AHVerifier.VerifyPlayWithCircuitBreaker(play, runnerUpCPSP, customOrderBooks)
+    if type(play) ~= "table" or not play.recipe then
+        return { verified = false, circuitBreakerTripped = false, pivotRecommended = false }
+    end
+
+    local recipe = play.recipe
+    local startSkill = play.startSkill or 1
+    local targetSkill = play.targetSkill or (startSkill + 1)
+    local maxPoints = math.max(1, targetSkill - startSkill)
+    local reagents = PF.RecipeDatabase.NormalizeReagents(recipe.reagents)
+    local evalOpts = { customOrderBooks = customOrderBooks }
+    local recoveryPerCraft = PF.LevelingEngine.GetCraftRecoveryValue(recipe, evalOpts)
+    local effectiveBudget = PF.GetEffectiveBudget()
+
+    local safePoints = 0
+    local safeCrafts = 0
+    local prevTotalNetCost = 0
+    local tripped = false
+    local tripReason = nil
+    local tripAtSkill = nil
+    local finalGross = 0
+    local finalNet = 0
+    local finalCPSP = math.huge
+    local tiersByItem = {}
+    local allItemsVerified = true
+
+    for pts = 1, maxPoints do
+        local craftsNeeded = PF.LevelingEngine.CalculateExpectedCrafts(recipe, startSkill, startSkill + pts)
+        local grossForPts = 0
+        local supplyOK = true
+        local currentTiers = {}
+
+        for _, reg in ipairs(reagents) do
+            local qty = reg.count * craftsNeeded
+            local acq = PF.LevelingEngine.ResolveReagentAcquisition(reg.itemId, qty, evalOpts)
+            if not acq.available then
+                supplyOK = false
+                tripReason = "SUPPLY_EXHAUSTED"
+                break
+            end
+            if not acq.verified then
+                allItemsVerified = false
+            end
+            grossForPts = grossForPts + acq.totalCost
+            currentTiers[reg.itemId] = acq.tiers
+        end
+
+        if not supplyOK then
+            tripped = true
+            tripAtSkill = startSkill + pts - 1
+            break
+        end
+
+        if grossForPts > effectiveBudget then
+            tripped = true
+            tripReason = "BUDGET_EXCEEDED"
+            tripAtSkill = startSkill + pts - 1
+            break
+        end
+
+        local netForPts = grossForPts - (recoveryPerCraft * craftsNeeded)
+        local cumulativeCPSP = netForPts / pts
+        local marginalCPSP = (pts == 1) and cumulativeCPSP or (netForPts - prevTotalNetCost)
+
+        if type(runnerUpCPSP) == "number" and runnerUpCPSP < math.huge then
+            if cumulativeCPSP > (runnerUpCPSP + 1e-6) or marginalCPSP > (runnerUpCPSP + 1e-6) then
+                tripped = true
+                tripReason = "PRICE_SPIKE_EXCEEDS_RUNNER_UP"
+                tripAtSkill = startSkill + pts - 1
+                finalGross = grossForPts
+                finalNet = netForPts
+                finalCPSP = cumulativeCPSP
+                tiersByItem = currentTiers
+                break
+            end
+        end
+
+        safePoints = pts
+        safeCrafts = craftsNeeded
+        prevTotalNetCost = netForPts
+        finalGross = grossForPts
+        finalNet = netForPts
+        finalCPSP = cumulativeCPSP
+        tiersByItem = currentTiers
+    end
+
+    local result = {
+        verified = allItemsVerified,
+        circuitBreakerTripped = tripped,
+        pivotRecommended = tripped and (tripReason == "PRICE_SPIKE_EXCEEDS_RUNNER_UP" or tripReason == "SUPPLY_EXHAUSTED"),
+        reason = tripReason or "OK",
+        safePointsBeforeSpike = safePoints,
+        safeCraftsBeforeSpike = safeCrafts,
+        tripAtSkill = tripAtSkill,
+        liveGrossCost = finalGross,
+        liveNetCost = finalNet,
+        liveCPSP = finalCPSP,
+        runnerUpCPSP = runnerUpCPSP,
+        tiersByItem = tiersByItem,
+    }
+
+    play.circuitBreaker = result
+    play.verified = allItemsVerified
+    return result
+end
+
+function PF.AHVerifier.EvaluateCircuitBreakersOnPlays(plays, customOrderBooks)
+    if type(plays) ~= "table" or #plays == 0 then return plays, false end
+    for _, p in ipairs(plays) do
+        p.circuitBreakerNotice = nil
+    end
+    local pivoted = false
+    local runnerUp = plays[2]
+    local runnerUpCPSP = runnerUp and runnerUp.cpsp or nil
+
+    local res = PF.AHVerifier.VerifyPlayWithCircuitBreaker(plays[1], runnerUpCPSP, customOrderBooks)
+    if res.pivotRecommended and runnerUp then
+        if (res.safeCraftsBeforeSpike or 0) == 0 then
+            plays[1], plays[2] = plays[2], plays[1]
+            plays[1].rank = 1
+            plays[2].rank = 2
+            plays[1].summaryLine = PF.LevelingEngine.FormatPlaySummary(1, plays[1])
+            plays[2].summaryLine = PF.LevelingEngine.FormatPlaySummary(2, plays[2])
+            plays[1].pivotedFromCircuitBreaker = true
+            pivoted = true
+        else
+            plays[1].circuitBreakerNotice = string.format(
+                "Price spikes after %dx crafts (%d->%d) — pivot to [%s] afterward!",
+                res.safeCraftsBeforeSpike,
+                plays[1].startSkill,
+                plays[1].startSkill + res.safePointsBeforeSpike,
+                runnerUp.recipeName or "Candidate #2"
+            )
+        end
+    end
+
+    return plays, pivoted
+end
+
+function PF.AHVerifier.RecalculateLevelingFromCache(professionOrLine)
+    local active = PF.RecipeScanner and PF.RecipeScanner.GetActiveProfession and PF.RecipeScanner.GetActiveProfession()
+    local skillLine = PF.RecipeDatabase.ResolveSkillLineId(professionOrLine) or (active and active.skillLine) or 164
+    local topPlays, allEvaluated = PF.LevelingEngine.FindTopPlays(skillLine)
+    topPlays = PF.AHVerifier.EvaluateCircuitBreakersOnPlays(topPlays)
+    lastLevelingPool = allEvaluated
+    lastLevelingPoolSignature = BuildLevelingPoolSignature(skillLine)
+    Profitable_DB = Profitable_DB or {}
+    Profitable_DB.lastLevelingPlays = topPlays
+    return topPlays, allEvaluated
+end
+
+function PF.AHVerifier.RefreshLevelingForSnoozeChange(professionOrLine)
+    local active = PF.RecipeScanner and PF.RecipeScanner.GetActiveProfession and PF.RecipeScanner.GetActiveProfession()
+    local skillLine = PF.RecipeDatabase.ResolveSkillLineId(professionOrLine) or (active and active.skillLine) or 164
+    if type(lastLevelingPool) == "table"
+        and lastLevelingPoolSignature
+        and PF.LevelingEngine
+        and PF.LevelingEngine.SelectTopPlaysFromPool then
+        local curSig = BuildLevelingPoolSignature(skillLine)
+        if curSig.ahStatus ~= "NO_DATA" and PoolSignaturesMatch(lastLevelingPoolSignature, curSig) then
+            local topPlays = PF.LevelingEngine.SelectTopPlaysFromPool(lastLevelingPool, curSig.topCount, false)
+            topPlays = PF.AHVerifier.EvaluateCircuitBreakersOnPlays(topPlays)
+            Profitable_DB = Profitable_DB or {}
+            Profitable_DB.lastLevelingPlays = topPlays
+            return topPlays, true
+        end
+    end
+    local topPlays = PF.AHVerifier.RecalculateLevelingFromCache(skillLine)
+    return topPlays, false
+end
+
 local function FinalizeRun(reason)
     isRunning = false
     currentQueryItem = nil
     runToken = runToken + 1
     itemKeyCallbacks = {}
     ClearPendingItemKeyWatchers()
+
+    if activeVerifyMode == "LEVELING" then
+        local skillLine = activeVerifySkillLine
+        local topPlays, allEvaluated = PF.LevelingEngine.FindTopPlays(skillLine)
+        topPlays = PF.AHVerifier.EvaluateCircuitBreakersOnPlays(topPlays)
+        lastLevelingPool = allEvaluated
+        lastLevelingPoolSignature = BuildLevelingPoolSignature(skillLine)
+        Profitable_DB = Profitable_DB or {}
+        Profitable_DB.lastLevelingPlays = topPlays
+
+        if onFinishCallback then
+            onFinishCallback(topPlays, reason or "COMPLETE")
+        end
+        if PF.SideWindow and PF.SideWindow.Refresh then
+            PF.SideWindow.Refresh()
+        end
+        if PF.DetailWindow and PF.DetailWindow.RefreshIfShown then
+            PF.DetailWindow.RefreshIfShown()
+        end
+        return
+    end
 
     local topPlays, allEvaluated, honorableMentions = PF.OpportunityEngine.FindTopOpportunities()
     MarkVerifiedOpportunities(topPlays, verifiedInSession)
@@ -816,6 +1053,8 @@ function PF.AHVerifier.StartDiscoveryAndVerification(callbacks)
     callbacks = callbacks or {}
     onUpdateCallback = callbacks.onUpdate
     onFinishCallback = callbacks.onFinish
+    activeVerifyMode = "PROFIT"
+    activeVerifySkillLine = nil
 
     HarvestBrowseResultItemKeys()
 
@@ -864,6 +1103,66 @@ function PF.AHVerifier.StartDiscoveryAndVerification(callbacks)
     EnsureAuctionBuyViewOpen()
     ScheduleNextVerification(0.05)
     return Profitable_DB.lastTopPlays
+end
+
+function PF.AHVerifier.StartLevelingVerification(professionOrLine, callbacks)
+    callbacks = callbacks or {}
+    onUpdateCallback = callbacks.onUpdate
+    onFinishCallback = callbacks.onFinish
+
+    local active = PF.RecipeScanner and PF.RecipeScanner.GetActiveProfession and PF.RecipeScanner.GetActiveProfession()
+    local skillLine = PF.RecipeDatabase.ResolveSkillLineId(professionOrLine) or (active and active.skillLine) or 164
+    activeVerifyMode = "LEVELING"
+    activeVerifySkillLine = skillLine
+
+    HarvestBrowseResultItemKeys()
+
+    isRunning = true
+    runToken = runToken + 1
+    startTime = GetTime()
+    verifiedInSession = {}
+    verifyQueue = {}
+    verifyIndex = 0
+    currentQueryItem = nil
+    pendingOpenItemKey = nil
+    pendingSearchCheck = nil
+    activeQueuedIds = {}
+    activeForceLiveVerify = (callbacks.forceLiveVerify == true)
+    activeFeedFreshWindow = false
+
+    local settings = (Profitable_DB and Profitable_DB.settings) or {}
+    local candidateCount = settings.verifyCandidateCount or 10
+    local topPlays, allEvaluated = PF.LevelingEngine.FindTopPlays(skillLine, nil, nil, { limit = candidateCount })
+    lastLevelingPool = allEvaluated
+    lastLevelingPoolSignature = BuildLevelingPoolSignature(skillLine)
+
+    local top5 = {}
+    local topLimit = settings.topCount or 5
+    for i = 1, math.min(topLimit, #topPlays) do
+        top5[i] = topPlays[i]
+    end
+    Profitable_DB = Profitable_DB or {}
+    Profitable_DB.lastLevelingPlays = top5
+
+    for _, play in ipairs(topPlays) do
+        for _, shop in ipairs(play.shoppingList or {}) do
+            if shop.source == "AH" and shop.itemId and shop.itemId > 0 then
+                EnqueueVerificationItem(shop.itemId, shop.name, "LEVELING")
+            end
+        end
+        if play.recoveryMode == "AH" and play.outputItemId and play.outputItemId > 0 then
+            EnqueueVerificationItem(play.outputItemId, play.recipeName, "LEVELING_EXIT")
+        end
+    end
+
+    if #verifyQueue == 0 or not PF.AHVerifier.IsAuctionHouseOpen() then
+        FinalizeRun("COMPLETE")
+        return Profitable_DB.lastLevelingPlays
+    end
+
+    EnsureAuctionBuyViewOpen()
+    ScheduleNextVerification(0.05)
+    return Profitable_DB.lastLevelingPlays
 end
 
 -- Sets the quantity in the default Blizzard AuctionHouseFrame.CommoditiesBuyFrame.
@@ -1502,6 +1801,22 @@ local function ResolvePurchasedItemIdByName(itemName, linkedItemId)
                 if found then return found end
             end
         end
+        if type(Profitable_DB.lastLevelingPlays) == "table" then
+            for _, play in ipairs(Profitable_DB.lastLevelingPlays) do
+                local found = MatchInShoppingList(play)
+                if found then return found end
+            end
+        end
+        if type(Profitable_DB.lastReputationPlays) == "table" then
+            for _, play in ipairs(Profitable_DB.lastReputationPlays.currencyPlays or Profitable_DB.lastReputationPlays.crates or {}) do
+                local found = MatchInShoppingList(play)
+                if found then return found end
+            end
+            for _, play in ipairs(Profitable_DB.lastReputationPlays.repPlays or Profitable_DB.lastReputationPlays.writs or {}) do
+                local found = MatchInShoppingList(play)
+                if found then return found end
+            end
+        end
         if type(Profitable_DB.itemCache) == "table" then
             for cachedId, meta in pairs(Profitable_DB.itemCache) do
                 if type(meta) == "table" and type(meta.name) == "string" and meta.name:lower() == lowerTarget then
@@ -1596,6 +1911,17 @@ function PF.AHVerifier.BuyNextCheapListing(itemId, itemName, maxUnitPrice, neede
                 end
             end
         end
+    end
+
+    if PF.VendorDatabase and PF.VendorDatabase.IsVendorReagent(itemId) and not PF.AHVerifier.IsAuctionHouseOpen() then
+        local info = PF.VendorDatabase.GetVendorInfo(itemId)
+        print(string.format("|cffffcc00[Profitable]|r Visit %s to buy %dx [%s] at vendor price (%s ea).",
+            (info and info.vendor) or "an NPC Trade Vendor",
+            neededQty,
+            itemName or (info and info.name) or ("Item #" .. itemId),
+            PF.Formatter.FormatMoney((info and info.price) or 0, true)
+        ))
+        return false, 0, 0, "VENDOR_CLOSED"
     end
 
     if not PF.AHVerifier.IsAuctionHouseOpen() then

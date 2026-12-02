@@ -48,20 +48,359 @@ local INVALID_CRAFTING_PROFESSIONS = {
 
 local pendingOpenRecipe = nil
 local pendingScanRetry = false
+local pendingBackgroundScan = nil
 local recipeCacheRevision = 0
 local recipeCountCache = nil
 local activeBatchIndex = nil
 local batchDepth = 0
+local professionRecipesCache = {}
+local skillupCallbacks = {}
+
+local DIFFICULTY_NORMALIZE = {
+    optimal = "ORANGE",
+    orange  = "ORANGE",
+    medium  = "YELLOW",
+    yellow  = "YELLOW",
+    easy    = "GREEN",
+    green   = "GREEN",
+    trivial = "GRAY",
+    gray    = "GRAY",
+    grey    = "GRAY",
+}
 
 function PF.RecipeScanner.InvalidateCache()
     recipeCacheRevision = recipeCacheRevision + 1
     recipeCountCache = nil
     activeBatchIndex = nil
     batchDepth = 0
+    professionRecipesCache = {}
 end
 
 function PF.RecipeScanner.GetCacheRevision()
     return recipeCacheRevision
+end
+
+local function MapDifficultyEnum(val)
+    if type(val) ~= "number" then return nil end
+    local enumTbl = _G.Enum and (
+        _G.Enum.TradeskillRelativeDifficulty
+        or _G.Enum.TradeSkillRelativeDifficulty
+        or _G.Enum.ProfessionDifficulty
+    )
+    if type(enumTbl) == "table" then
+        if enumTbl.Optimal ~= nil and val == enumTbl.Optimal then return "ORANGE" end
+        if enumTbl.Medium  ~= nil and val == enumTbl.Medium  then return "YELLOW" end
+        if enumTbl.Easy    ~= nil and val == enumTbl.Easy    then return "GREEN" end
+        if enumTbl.Trivial ~= nil and val == enumTbl.Trivial then return "GRAY" end
+    end
+    if val == 0 then return "ORANGE"
+    elseif val == 1 then return "YELLOW"
+    elseif val == 2 then return "GREEN"
+    elseif val == 3 then return "GRAY"
+    end
+    return nil
+end
+
+function PF.RecipeScanner.NormalizeLiveDifficulty(rawDiff, relativeDiff, numSkillUps)
+    if type(relativeDiff) == "number" then
+        local mapped = MapDifficultyEnum(relativeDiff)
+        if mapped then return mapped end
+    elseif type(relativeDiff) == "string" and relativeDiff ~= "" then
+        local mapped = DIFFICULTY_NORMALIZE[relativeDiff:lower()]
+        if mapped then return mapped end
+    end
+    if type(rawDiff) == "string" and rawDiff ~= "" then
+        local mapped = DIFFICULTY_NORMALIZE[rawDiff:lower()]
+        if mapped then return mapped end
+    elseif type(rawDiff) == "number" then
+        local mapped = MapDifficultyEnum(rawDiff)
+        if mapped then return mapped end
+    end
+    if type(numSkillUps) == "number" and numSkillUps <= 0 then
+        return "GRAY"
+    end
+    return nil
+end
+
+local function BuildSkillUpPattern()
+    local globalFmt = _G.ERR_SKILL_UP_SI
+    if type(globalFmt) == "string" and globalFmt ~= "" then
+        local esc = globalFmt:gsub("([%(%)%.%%%+%-%*%?%[%]%^%$])", "%%%1")
+        esc = esc:gsub("%%%%s", "(.+)"):gsub("%%%%d", "(%%d+)")
+        return "^" .. esc .. "$"
+    end
+    return "^Your skill in (.+) has increased to (%d+)%.?$"
+end
+
+function PF.RecipeScanner.RegisterSkillupCallback(cb)
+    if type(cb) == "function" then
+        table.insert(skillupCallbacks, cb)
+    end
+end
+
+local function EnsureCharLevelingTables()
+    Profitable_DB = Profitable_DB or {}
+    Profitable_DB.charRecipes = Profitable_DB.charRecipes or {}
+    Profitable_DB.charSkills = Profitable_DB.charSkills or {}
+    Profitable_DB.charProfScans = Profitable_DB.charProfScans or {}
+    local charKey = PF.GetCharacterKey()
+    if type(Profitable_DB.charRecipes[charKey]) ~= "table" then
+        Profitable_DB.charRecipes[charKey] = {}
+    end
+    if type(Profitable_DB.charSkills[charKey]) ~= "table" then
+        Profitable_DB.charSkills[charKey] = {}
+    end
+    if type(Profitable_DB.charProfScans[charKey]) ~= "table" then
+        Profitable_DB.charProfScans[charKey] = {}
+    end
+    return Profitable_DB.charRecipes[charKey], Profitable_DB.charSkills[charKey], charKey, Profitable_DB.charProfScans[charKey]
+end
+
+local function RecordProfessionScanMeta(skillLine, scannedRank, recipeCount, needsRescan, reason)
+    if not skillLine then return end
+    local _, _, _, charProfScans = EnsureCharLevelingTables()
+    local existing = charProfScans[skillLine] or {}
+    local now = (_G.time and _G.time()) or 0
+    if scannedRank ~= nil then
+        existing.scannedRank = math.max(1, math.floor(tonumber(scannedRank) or 1))
+        existing.scannedAt = now
+    end
+    if recipeCount ~= nil then
+        existing.recipeCount = math.max(0, math.floor(tonumber(recipeCount) or 0))
+    end
+    if needsRescan ~= nil then
+        existing.needsRescan = (needsRescan == true)
+        existing.rescanReason = needsRescan and (reason or "RESCAN") or nil
+    end
+    charProfScans[skillLine] = existing
+end
+
+local function IsProfessionFrameShown()
+    if _G.ProfessionsFrame and _G.ProfessionsFrame.IsShown and _G.ProfessionsFrame:IsShown() then
+        return true
+    end
+    if _G.TradeSkillFrame and _G.TradeSkillFrame.IsShown and _G.TradeSkillFrame:IsShown() then
+        return true
+    end
+    return false
+end
+
+local function GetLoadedModernSkillLine()
+    if not _G.C_TradeSkillUI or not _G.C_TradeSkillUI.GetAllRecipeIDs then
+        return nil, nil
+    end
+    if _G.C_TradeSkillUI.IsTradeSkillLinked then
+        local okL, linked = pcall(_G.C_TradeSkillUI.IsTradeSkillLinked)
+        if okL and linked then return nil, nil end
+    end
+    if _G.C_TradeSkillUI.IsTradeSkillGuild then
+        local okG, guild = pcall(_G.C_TradeSkillUI.IsTradeSkillGuild)
+        if okG and guild then return nil, nil end
+    end
+    if _G.C_TradeSkillUI.IsNPCCrafting then
+        local okN, npc = pcall(_G.C_TradeSkillUI.IsNPCCrafting)
+        if okN and npc then return nil, nil end
+    end
+    if _G.C_TradeSkillUI.IsTradeSkillReady then
+        local okR, ready = pcall(_G.C_TradeSkillUI.IsTradeSkillReady)
+        if okR and not ready then return nil, nil end
+    end
+    local okIds, ids = pcall(_G.C_TradeSkillUI.GetAllRecipeIDs)
+    if not okIds or type(ids) ~= "table" or #ids == 0 then
+        return nil, nil
+    end
+    if _G.C_TradeSkillUI.GetBaseProfessionInfo then
+        local okP, pInfo = pcall(_G.C_TradeSkillUI.GetBaseProfessionInfo)
+        if okP and type(pInfo) == "table" then
+            local pid = (type(pInfo.parentProfessionID) == "number" and pInfo.parentProfessionID > 0) and pInfo.parentProfessionID or pInfo.professionID
+            local pname = pInfo.parentProfessionName or pInfo.professionName
+            local skillLine = PF.RecipeDatabase.ResolveSkillLineId(pid or pname)
+            if skillLine then
+                return skillLine, tonumber(pInfo.skillLevel) or nil
+            end
+        end
+    end
+    if _G.C_TradeSkillUI.GetChildProfessionInfo then
+        local okC, cInfo = pcall(_G.C_TradeSkillUI.GetChildProfessionInfo)
+        if okC and type(cInfo) == "table" then
+            local pid = (type(cInfo.parentProfessionID) == "number" and cInfo.parentProfessionID > 0) and cInfo.parentProfessionID or cInfo.professionID
+            local pname = cInfo.parentProfessionName or cInfo.professionName
+            local skillLine = PF.RecipeDatabase.ResolveSkillLineId(pid or pname)
+            if skillLine then
+                return skillLine, tonumber(cInfo.skillLevel) or nil
+            end
+        end
+    end
+    return nil, nil
+end
+
+local function RecordSkillRank(skillLineOrName, rank, maxRank, fromChatSkillUp)
+    local skillLine = PF.RecipeDatabase.ResolveSkillLineId(skillLineOrName)
+    if not skillLine then return nil end
+    local profName = PF.RecipeDatabase.GetProfessionName(skillLine)
+    local _, charSkills = EnsureCharLevelingTables()
+    local existing = charSkills[skillLine]
+    local now = (_G.time and _G.time()) or 0
+    local cleanRank = math.max(1, math.floor(tonumber(rank) or (existing and existing.rank) or 1))
+    local cleanMax = math.max(cleanRank, math.floor(tonumber(maxRank) or (existing and existing.maxRank) or 75))
+    local chatTs = fromChatSkillUp and now or nil
+
+    if not fromChatSkillUp and existing and existing.chatSkillUpAt and (now - existing.chatSkillUpAt) <= 10 and (existing.rank or 0) > cleanRank then
+        cleanRank = existing.rank
+        cleanMax = math.max(cleanMax, existing.maxRank or cleanRank)
+        chatTs = existing.chatSkillUpAt
+    end
+
+    if not existing or existing.rank ~= cleanRank or existing.maxRank ~= cleanMax then
+        PF.RecipeScanner.InvalidateCache()
+    end
+
+    charSkills[skillLine] = {
+        skillLine = skillLine,
+        name = profName,
+        rank = cleanRank,
+        maxRank = cleanMax,
+        updatedAt = now,
+        chatSkillUpAt = chatTs,
+    }
+    return charSkills[skillLine]
+end
+
+local function EnsureTrainerTable(skillLine)
+    Profitable_DB = Profitable_DB or {}
+    Profitable_DB.trainerRecipes = Profitable_DB.trainerRecipes or {}
+    if skillLine then
+        if type(Profitable_DB.trainerRecipes[skillLine]) ~= "table" then
+            Profitable_DB.trainerRecipes[skillLine] = {}
+        end
+        return Profitable_DB.trainerRecipes[skillLine]
+    end
+    return Profitable_DB.trainerRecipes
+end
+
+local function StripRecipePrefix(rawName)
+    if type(rawName) ~= "string" then return "" end
+    local clean = rawName:gsub("^%s*(.-)%s*$", "%1")
+    clean = clean:gsub("^[Pp]lans:%s*", "")
+        :gsub("^[Rr]ecipe:%s*", "")
+        :gsub("^[Pp]attern:%s*", "")
+        :gsub("^[Ss]chematic:%s*", "")
+        :gsub("^[Ff]ormula:%s*", "")
+        :gsub("^[Mm]anual:%s*", "")
+    return clean
+end
+
+local function ReconcileThresholdsWithLiveDifficulty(recipe, liveDiff, currentRank)
+    if not liveDiff or type(currentRank) ~= "number" or currentRank <= 0 then
+        return
+    end
+    recipe.liveDifficulty = liveDiff
+    recipe.scannedAtRank = currentRank
+
+    if liveDiff == "GRAY" then
+        recipe.gray = math.min(recipe.gray or currentRank, currentRank)
+        recipe.green = math.min(recipe.green or math.max(1, recipe.gray - 15), recipe.gray)
+        recipe.yellow = math.min(recipe.yellow or math.max(1, recipe.green - 15), recipe.green)
+        recipe.orange = math.min(recipe.orange or 1, recipe.yellow)
+    elseif liveDiff == "GREEN" then
+        recipe.green = math.min(recipe.green or currentRank, currentRank)
+        if not recipe.gray or recipe.gray <= currentRank then
+            recipe.gray = currentRank + 10
+        end
+        recipe.yellow = math.min(recipe.yellow or math.max(1, recipe.green - 15), recipe.green)
+        recipe.orange = math.min(recipe.orange or 1, recipe.yellow)
+    elseif liveDiff == "YELLOW" then
+        recipe.yellow = math.min(recipe.yellow or currentRank, currentRank)
+        if not recipe.green or recipe.green <= currentRank then
+            recipe.green = currentRank + 10
+        end
+        if not recipe.gray or recipe.gray <= recipe.green then
+            recipe.gray = recipe.green + 10
+        end
+        recipe.orange = math.min(recipe.orange or 1, recipe.yellow)
+    elseif liveDiff == "ORANGE" then
+        recipe.orange = math.min(recipe.orange or currentRank, currentRank)
+        if not recipe.yellow or recipe.yellow <= currentRank then
+            recipe.yellow = currentRank + 10
+        end
+        if not recipe.green or recipe.green < recipe.yellow then
+            recipe.green = recipe.yellow + 10
+        end
+        if not recipe.gray or recipe.gray < recipe.green then
+            recipe.gray = recipe.green + 10
+        end
+    end
+end
+
+local function MergeLevelingThresholds(recipe)
+    if type(recipe) ~= "table" then return recipe end
+    local static = nil
+    if recipe.recipeId and PF.RecipeDatabase.GetRecipeById then
+        static = PF.RecipeDatabase.GetRecipeById(recipe.recipeId)
+    end
+    if not static and recipe.outputItemId and PF.RecipeDatabase.GetRecipeByOutputItem then
+        static = PF.RecipeDatabase.GetRecipeByOutputItem(recipe.outputItemId, recipe.skillLine or recipe.profession)
+    end
+    if not static and recipe.name and PF.RecipeDatabase.GetRecipeByName then
+        static = PF.RecipeDatabase.GetRecipeByName(recipe.name, recipe.skillLine or recipe.profession)
+    end
+
+    local currentRank = tonumber(recipe.scannedAtRank) or (PF.RecipeScanner.GetProfessionSkill and PF.RecipeScanner.GetProfessionSkill(recipe.skillLine or recipe.profession)) or 1
+    local minReq = math.max(1, math.floor(tonumber(recipe.minSkill) or 1))
+    local anchorRank = math.max(minReq, currentRank)
+    local normLive = PF.RecipeScanner.NormalizeLiveDifficulty(recipe.liveDifficulty, recipe.relativeDifficulty, recipe.numSkillUps)
+
+    if static then
+        recipe.recipeId = recipe.recipeId or static.recipeId
+        recipe.skillLine = recipe.skillLine or static.skillLine
+        recipe.profession = recipe.profession or static.profession
+        recipe.minSkill = recipe.minSkill or static.minSkill
+        recipe.orange = recipe.orange or static.orange
+        recipe.yellow = recipe.yellow or static.yellow
+        recipe.green = recipe.green or static.green
+        recipe.gray = recipe.gray or static.gray
+        recipe.source = recipe.source or static.source or "Trainer"
+        recipe.isEnchant = (recipe.isEnchant == true) or (static.isEnchant == true)
+        recipe.hasStaticThresholds = true
+        if normLive and currentRank >= (recipe.minSkill or 1) then
+            ReconcileThresholdsWithLiveDifficulty(recipe, normLive, currentRank)
+        end
+    elseif normLive or recipe.learned == false then
+        local diff = normLive or "GRAY"
+        recipe.liveDifficulty = diff
+        recipe.scannedAtRank = currentRank
+        recipe.hasStaticThresholds = false
+        if recipe.learned == false and minReq > currentRank then
+            recipe.orange = recipe.orange or minReq
+            recipe.yellow = recipe.yellow or (minReq + 15)
+            recipe.green = recipe.green or (minReq + 25)
+            recipe.gray = recipe.gray or (minReq + 35)
+            recipe.minSkill = minReq
+        elseif diff == "GRAY" then
+            recipe.orange = recipe.orange or 1
+            recipe.yellow = recipe.yellow or math.max(1, anchorRank - 30)
+            recipe.green = recipe.green or math.max(1, anchorRank - 15)
+            recipe.gray = recipe.gray or anchorRank
+        elseif diff == "GREEN" then
+            recipe.orange = recipe.orange or 1
+            recipe.yellow = recipe.yellow or math.max(1, anchorRank - 15)
+            recipe.green = recipe.green or anchorRank
+            recipe.gray = recipe.gray or (anchorRank + 10)
+        elseif diff == "YELLOW" then
+            recipe.orange = recipe.orange or 1
+            recipe.yellow = recipe.yellow or anchorRank
+            recipe.green = recipe.green or (anchorRank + 10)
+            recipe.gray = recipe.gray or (anchorRank + 20)
+        else
+            recipe.orange = recipe.orange or anchorRank
+            recipe.yellow = recipe.yellow or (anchorRank + 15)
+            recipe.green = recipe.green or (anchorRank + 25)
+            recipe.gray = recipe.gray or (anchorRank + 35)
+        end
+        recipe.minSkill = recipe.minSkill or recipe.orange or 1
+        recipe.source = recipe.source or "Known"
+    end
+    return recipe
 end
 
 local function NormalizeItemName(name)
@@ -650,15 +989,28 @@ local function EnsureCharRecipeTable()
 end
 
 local function SaveRecipe(charRecipes, recipe)
-    if not recipe or not recipe.outputItemId or not recipe.reagents or #recipe.reagents == 0 then
+    if not recipe or (not recipe.outputItemId and not recipe.recipeId) or not recipe.reagents or #recipe.reagents == 0 then
         return false
     end
+    if not recipe.skillLine then
+        recipe.skillLine = PF.RecipeDatabase.ResolveSkillLineId(recipe.professionId or recipe.profession)
+    end
+    if recipe.skillLine and not recipe.professionId then
+        recipe.professionId = recipe.skillLine
+    end
+    if recipe.learned == nil then
+        recipe.learned = true
+    end
+    recipe.needsTrainer = (recipe.learned == false)
+    recipe.outputQty = recipe.outputQty or recipe.avgMade or recipe.minMade or 1
+    MergeLevelingThresholds(recipe)
+
     local key = tostring(recipe.recipeId or recipe.outputItemId) .. ":" .. tostring(recipe.name or "")
     recipe.key = key
-    recipe.lastScanned = time()
+    recipe.lastScanned = (_G.time and _G.time()) or 0
     charRecipes[key] = recipe
     PF.RecipeScanner.InvalidateCache()
-    if not recipe.isTrainerRecommendation then
+    if recipe.outputItemId and recipe.learned ~= false and not recipe.isTrainerRecommendation then
         InvalidateStaleBaselinePlaysForScannedRecipe(recipe)
     end
     return true
@@ -689,13 +1041,19 @@ function PF.RecipeScanner.ScanLegacyTradeSkill()
     end
 
     local professionName = "TradeSkill"
+    local lineRank, lineMaxRank = 1, 75
     if _G.GetTradeSkillLine then
-        local okLine, lineName = pcall(_G.GetTradeSkillLine)
+        local okLine, lineName, rk, mrk = pcall(_G.GetTradeSkillLine)
         if okLine and type(lineName) == "string" and lineName ~= "" and lineName ~= "UNKNOWN" then
             professionName = CleanProfessionName(lineName) or lineName
+            lineRank = tonumber(rk) or 1
+            lineMaxRank = tonumber(mrk) or 75
         end
     end
-    local professionId = PROFESSION_TO_SKILL_LINE_ID[professionName]
+    local professionId = PROFESSION_TO_SKILL_LINE_ID[professionName] or PF.RecipeDatabase.ResolveSkillLineId(professionName)
+    if professionId then
+        RecordSkillRank(professionId, lineRank, lineMaxRank)
+    end
 
     local profNames, profNamesLower, skillLineIds, hasAuthData = GetCurrentCharacterProfessions()
     if hasAuthData and not IsRecipeLearnedByCurrentCharacter(
@@ -747,16 +1105,22 @@ function PF.RecipeScanner.ScanLegacyTradeSkill()
                 end
 
                 if allReagentsResolved then
+                    local normDiff = PF.RecipeScanner.NormalizeLiveDifficulty(skillType)
                     local saved = SaveRecipe(charRecipes, {
                         name = skillName,
                         profession = professionName,
                         professionId = professionId,
+                        skillLine = professionId,
+                        learned = true,
+                        liveDifficulty = normDiff,
+                        scannedAtRank = lineRank,
                         tradeSkillIndex = i,
                         outputItemId = outputItemId,
                         outputLink = itemLink,
                         minMade = minMade,
                         maxMade = maxMade,
                         avgMade = (minMade + maxMade) / 2,
+                        outputQty = (minMade + maxMade) / 2,
                         reagents = reagents,
                     })
                     if saved then
@@ -765,6 +1129,10 @@ function PF.RecipeScanner.ScanLegacyTradeSkill()
                 end
             end
         end
+    end
+
+    if scanned > 0 and professionId then
+        RecordProfessionScanMeta(professionId, lineRank, scanned, false)
     end
 
     return scanned
@@ -904,38 +1272,59 @@ function PF.RecipeScanner.ScanModernTradeSkillUI()
     -- Prefer BaseProfessionInfo over ChildProfessionInfo as window-level fallback;
     -- per-recipe resolution via GetProfessionInfoByRecipeID always takes precedence below.
     local windowProfName, windowProfId = nil, nil
+    local windowSkillRank, windowMaxRank = nil, nil
     if _G.C_TradeSkillUI.GetBaseProfessionInfo then
         local okProf, profInfo = pcall(_G.C_TradeSkillUI.GetBaseProfessionInfo)
         if okProf and type(profInfo) == "table" then
             windowProfName, windowProfId = ExtractProfessionFromInfo(profInfo)
+            windowSkillRank = tonumber(profInfo.skillLevel) or windowSkillRank
+            windowMaxRank = tonumber(profInfo.maxSkillLevel) or windowMaxRank
         end
     end
     if not windowProfName and _G.C_TradeSkillUI.GetChildProfessionInfo then
         local okChild, childInfo = pcall(_G.C_TradeSkillUI.GetChildProfessionInfo)
         if okChild and type(childInfo) == "table" then
             windowProfName, windowProfId = ExtractProfessionFromInfo(childInfo)
+            windowSkillRank = tonumber(childInfo.skillLevel) or windowSkillRank
+            windowMaxRank = tonumber(childInfo.maxSkillLevel) or windowMaxRank
         end
+    end
+    local windowSkillLine = PF.RecipeDatabase.ResolveSkillLineId(windowProfId or windowProfName)
+    if windowSkillLine and windowSkillRank and windowSkillRank > 0 then
+        RecordSkillRank(windowSkillLine, windowSkillRank, windowMaxRank or 75)
     end
 
     local profNames, profNamesLower, skillLineIds, hasAuthData = GetCurrentCharacterProfessions()
     local charRecipes = EnsureCharRecipeTable()
     local scanned = 0
+    local scannedByLine = {}
 
     for _, recipeID in ipairs(recipeIDs) do
         local okInfo, info = pcall(_G.C_TradeSkillUI.GetRecipeInfo, recipeID)
-        if okInfo and type(info) == "table" and info.learned then
-            local profAllowed = true
-            if _G.C_TradeSkillUI.IsRecipeProfessionLearned then
-                local okPL, isPL = pcall(_G.C_TradeSkillUI.IsRecipeProfessionLearned, recipeID)
-                if okPL and isPL == false then
-                    profAllowed = false
-                end
-            end
+        if okInfo and type(info) == "table" then
+            local isLearned = (info.learned == true)
+            local recipeName = info.name or string.format("Recipe #%d", recipeID)
+            local key = tostring(recipeID) .. ":" .. tostring(recipeName)
+            local existingRecipe = charRecipes[key]
+            local schematic = _G.C_TradeSkillUI.GetRecipeSchematic and _G.C_TradeSkillUI.GetRecipeSchematic(recipeID, false)
+            local outputItemId = (schematic and schematic.outputItemID) or info.itemID
+            local recipeProf, recipeProfId = ResolveRecipeProfession(recipeID, windowProfName, windowProfId, outputItemId, existingRecipe)
+            local rSkillLine = PF.RecipeDatabase.ResolveSkillLineId(recipeProfId or recipeProf) or windowSkillLine
+            local trainerTbl = rSkillLine and EnsureTrainerTable(rSkillLine) or nil
+            local cleanNameKey = StripRecipePrefix(recipeName):lower()
+            local trainerEntry = (not isLearned) and trainerTbl and trainerTbl[cleanNameKey] or nil
 
-            if profAllowed then
-                local schematic = _G.C_TradeSkillUI.GetRecipeSchematic and _G.C_TradeSkillUI.GetRecipeSchematic(recipeID, false)
-                local outputItemId = (schematic and schematic.outputItemID) or info.itemID
-                if outputItemId and outputItemId > 0 and schematic and type(schematic.reagentSlotSchematics) == "table" then
+            -- Keep learned recipes AND verified trainer-taught recipes (for Leveling lookahead)
+            if isLearned or trainerEntry ~= nil then
+                local profAllowed = true
+                if isLearned and _G.C_TradeSkillUI.IsRecipeProfessionLearned then
+                    local okPL, isPL = pcall(_G.C_TradeSkillUI.IsRecipeProfessionLearned, recipeID)
+                    if okPL and isPL == false then
+                        profAllowed = false
+                    end
+                end
+
+                if profAllowed and schematic and type(schematic.reagentSlotSchematics) == "table" then
                     local minMade = schematic.quantityMin or 1
                     local maxMade = schematic.quantityMax or minMade
                     local reagents = {}
@@ -982,30 +1371,55 @@ function PF.RecipeScanner.ScanModernTradeSkillUI()
                         end
                     end
                     if allReagentsResolved and requiredSlots > 0 and #reagents > 0 then
-                        local recipeName = info.name or string.format("Recipe #%d", recipeID)
-                        local key = tostring(recipeID) .. ":" .. tostring(recipeName)
-                        local existingRecipe = charRecipes[key]
-                        local recipeProf, recipeProfId = ResolveRecipeProfession(recipeID, windowProfName, windowProfId, outputItemId, existingRecipe)
+                        local normDiff = PF.RecipeScanner.NormalizeLiveDifficulty(info.difficulty, info.relativeDifficulty, info.numSkillUps)
+                        local effectiveRank = (rSkillLine and PF.RecipeScanner.GetProfessionSkill and PF.RecipeScanner.GetProfessionSkill(rSkillLine)) or windowSkillRank or 1
+                        local trainerMinSkill = trainerEntry and trainerEntry.minSkill or nil
                         local candidate = {
                             recipeId = recipeID,
                             name = recipeName,
                             profession = recipeProf,
-                            professionId = recipeProfId,
-                            outputItemId = outputItemId,
+                            professionId = recipeProfId or rSkillLine,
+                            skillLine = rSkillLine,
+                            learned = isLearned,
+                            needsTrainer = not isLearned,
+                            verifiedTrainer = (trainerEntry ~= nil),
+                            minSkill = trainerMinSkill,
+                            trainerCost = trainerEntry and trainerEntry.trainerCost or nil,
+                            source = isLearned and "Known" or string.format("Trainer (%d)", trainerMinSkill or 1),
+                            liveDifficulty = normDiff,
+                            relativeDifficulty = info.relativeDifficulty,
+                            numSkillUps = info.numSkillUps,
+                            scannedAtRank = effectiveRank,
+                            outputItemId = (outputItemId and outputItemId > 0) and outputItemId or nil,
                             minMade = minMade,
                             maxMade = maxMade,
                             avgMade = (minMade + maxMade) / 2,
+                            outputQty = (minMade + maxMade) / 2,
                             reagents = reagents,
                         }
-                        if IsRecipeLearnedByCurrentCharacter(candidate, profNames, profNamesLower, skillLineIds, hasAuthData) then
+                        if (not isLearned) or IsRecipeLearnedByCurrentCharacter(candidate, profNames, profNamesLower, skillLineIds, hasAuthData) then
                             local saved = SaveRecipe(charRecipes, candidate)
                             if saved then
                                 scanned = scanned + 1
+                                if rSkillLine and isLearned then
+                                    scannedByLine[rSkillLine] = (scannedByLine[rSkillLine] or 0) + 1
+                                end
                             end
                         end
                     end
                 end
             end
+        end
+    end
+
+    if scanned > 0 then
+        for sLine, count in pairs(scannedByLine) do
+            local rk = (PF.RecipeScanner.GetProfessionSkill and PF.RecipeScanner.GetProfessionSkill(sLine)) or windowSkillRank or 1
+            RecordProfessionScanMeta(sLine, rk, count, false)
+        end
+        if windowSkillLine and not scannedByLine[windowSkillLine] then
+            local rk = (PF.RecipeScanner.GetProfessionSkill and PF.RecipeScanner.GetProfessionSkill(windowSkillLine)) or windowSkillRank or 1
+            RecordProfessionScanMeta(windowSkillLine, rk, scanned, false)
         end
     end
 
@@ -1035,7 +1449,7 @@ local function BuildKnownRecipesAndIndex()
         if type(tbl) ~= "table" then return end
         local keysToPrune = nil
         for key, recipe in pairs(tbl) do
-            if type(recipe) == "table" and recipe.outputItemId then
+            if type(recipe) == "table" and recipe.outputItemId and recipe.learned ~= false then
                 if (recipe.recipeId and not recipe.professionId) or INVALID_CRAFTING_PROFESSIONS[recipe.profession or ""] then
                     PF.RecipeScanner.NormalizeRecipeProfession(recipe)
                 end
@@ -1589,6 +2003,610 @@ local function ExtractCreatedLootItem(msg)
     return itemId, itemLink
 end
 
+-- ============================================================================
+-- Profession Leveling Scanner Extensions (Trainer, Scan Status, Live Skill-Ups)
+-- ============================================================================
+
+function PF.RecipeScanner.ScanTrainerWindow()
+    if not _G.GetNumTrainerServices or not _G.GetTrainerServiceInfo then
+        return 0
+    end
+    local okNum, numServices = pcall(_G.GetNumTrainerServices)
+    if not okNum or type(numServices) ~= "number" or numServices <= 0 then
+        return 0
+    end
+
+    local recorded = 0
+    local newlyLearnedSkillLine = nil
+    local now = (_G.time and _G.time()) or 0
+    local charRecipes = EnsureCharLevelingTables()
+
+    for i = 1, numServices do
+        local okInfo, sName, _, sType = pcall(_G.GetTrainerServiceInfo, i)
+        if okInfo and type(sName) == "string" and sName ~= "" and sType ~= "header" then
+            local skillName, reqRank = nil, nil
+            if _G.GetTrainerServiceSkillReq then
+                local okReq, sn, rk = pcall(_G.GetTrainerServiceSkillReq, i)
+                if okReq then
+                    skillName = sn
+                    reqRank = tonumber(rk)
+                end
+            end
+
+            local skillLine = skillName and PF.RecipeDatabase.ResolveSkillLineId(skillName) or nil
+            if skillLine then
+                local trainerTbl = EnsureTrainerTable(skillLine)
+                local cleanName = StripRecipePrefix(sName)
+                local key = cleanName:lower()
+                if sType == "used" then
+                    if trainerTbl[key] ~= nil then
+                        trainerTbl[key] = nil
+                        local alreadyScannedLearned = false
+                        for _, rec in pairs(charRecipes) do
+                            if type(rec) == "table" and rec.skillLine == skillLine and rec.learned ~= false
+                                and StripRecipePrefix(rec.name or ""):lower() == key then
+                                alreadyScannedLearned = true
+                                break
+                            end
+                        end
+                        if not alreadyScannedLearned then
+                            newlyLearnedSkillLine = skillLine
+                        end
+                    end
+                elseif sType == "available" or sType == "unavailable" then
+                    local cost = 0
+                    if _G.GetTrainerServiceCost then
+                        local okC, moneyCost = pcall(_G.GetTrainerServiceCost, i)
+                        if okC and type(moneyCost) == "number" then
+                            cost = math.max(0, math.floor(moneyCost))
+                        end
+                    end
+                    local outId = nil
+                    if _G.GetTrainerServiceItemLink then
+                        local okL, link = pcall(_G.GetTrainerServiceItemLink, i)
+                        if okL and type(link) == "string" then
+                            outId = tonumber(link:match("item:(%d+)"))
+                        end
+                    end
+                    local minSkill = math.max(1, math.floor(reqRank or 1))
+                    trainerTbl[key] = {
+                        name = cleanName,
+                        skillLine = skillLine,
+                        minSkill = minSkill,
+                        trainerCost = cost,
+                        outputItemId = outId,
+                        serviceType = sType,
+                        updatedAt = now,
+                    }
+                    recorded = recorded + 1
+                end
+            end
+        end
+    end
+
+    if newlyLearnedSkillLine then
+        local loadedLine = GetLoadedModernSkillLine()
+        if loadedLine == newlyLearnedSkillLine then
+            PF.RecipeScanner.ScanModernTradeSkillUI()
+        else
+            RecordProfessionScanMeta(newlyLearnedSkillLine, nil, nil, true, "NEW_RECIPE_LEARNED")
+        end
+        PF.RecipeScanner.InvalidateCache()
+    elseif recorded > 0 then
+        PF.RecipeScanner.ScanModernTradeSkillUI()
+        PF.RecipeScanner.InvalidateCache()
+    end
+
+    return recorded
+end
+
+function PF.RecipeScanner.GetCharacterProfessions()
+    local skills = PF.RecipeDatabase.GetCharacterSkillRanksByLine()
+    local _, charSkills = EnsureCharLevelingTables()
+    local now = (_G.time and _G.time()) or 0
+    for skillLine, info in pairs(skills) do
+        local prev = charSkills[skillLine]
+        if prev and prev.chatSkillUpAt and (now - prev.chatSkillUpAt) <= 10 and (prev.rank or 0) > (info.rank or 0) then
+            info.rank = prev.rank
+            info.maxRank = math.max(info.maxRank or 75, prev.maxRank or prev.rank)
+            info.chatSkillUpAt = prev.chatSkillUpAt
+        end
+        charSkills[skillLine] = info
+    end
+    local list = {}
+    for _, info in pairs(skills) do
+        table.insert(list, info)
+    end
+    table.sort(list, function(a, b) return (a.name or "") < (b.name or "") end)
+    return list, skills
+end
+
+function PF.RecipeScanner.GetProfessionSkill(skillLineOrName)
+    local skillLine = PF.RecipeDatabase.ResolveSkillLineId(skillLineOrName)
+    local _, skills = PF.RecipeScanner.GetCharacterProfessions()
+    if skillLine and skills[skillLine] then
+        local rank = skills[skillLine].rank
+        local maxRank = skills[skillLine].maxRank
+        local _, charSkills = EnsureCharLevelingTables()
+        local cached = charSkills[skillLine]
+        local now = (_G.time and _G.time()) or 0
+        if cached and cached.chatSkillUpAt and (now - cached.chatSkillUpAt) <= 10 and (cached.rank or 0) > (rank or 0) then
+            rank = cached.rank
+            maxRank = math.max(maxRank or 75, cached.maxRank or rank)
+        end
+        return rank, maxRank, skills[skillLine].name, skillLine
+    end
+    return nil, nil, PF.RecipeDatabase.GetProfessionName(skillLineOrName), skillLine
+end
+
+function PF.RecipeScanner.GetActiveProfession()
+    local settings = Profitable_DB and Profitable_DB.settings
+    local list, skills = PF.RecipeScanner.GetCharacterProfessions()
+
+    if settings and settings.levelingSelectedProfession then
+        local selectedId = PF.RecipeDatabase.ResolveSkillLineId(settings.levelingSelectedProfession)
+        if selectedId then
+            if skills[selectedId] then
+                return skills[selectedId]
+            end
+            return {
+                skillLine = selectedId,
+                name = PF.RecipeDatabase.GetProfessionName(selectedId),
+                rank = 1,
+                maxRank = 75,
+            }
+        end
+    end
+
+    if #list > 0 then
+        return list[1]
+    end
+
+    return {
+        skillLine = 164,
+        name = "Blacksmithing",
+        rank = 1,
+        maxRank = 75,
+    }
+end
+
+function PF.RecipeScanner.GetProfessionScanStatus(skillLineOrName)
+    local active = PF.RecipeScanner.GetActiveProfession()
+    local skillLine = PF.RecipeDatabase.ResolveSkillLineId(skillLineOrName) or active.skillLine or 164
+    local profName = PF.RecipeDatabase.GetProfessionName(skillLine) or active.name or "Profession"
+    local liveRank = PF.RecipeScanner.GetProfessionSkill(skillLine) or active.rank or 1
+
+    local loadedModernLine = GetLoadedModernSkillLine()
+    if loadedModernLine == skillLine then
+        local _, _, _, charProfScans = EnsureCharLevelingTables()
+        local meta = charProfScans[skillLine]
+        if not meta or meta.needsRescan or meta.scannedRank ~= liveRank then
+            PF.RecipeScanner.ScanModernTradeSkillUI()
+        end
+    end
+
+    local charRecipes, _, _, charProfScans = EnsureCharLevelingTables()
+    local learnedCount = 0
+    local maxScannedAtRank = nil
+    local hasDynamicThresholds = false
+
+    for _, rec in pairs(charRecipes) do
+        if type(rec) == "table" and rec.learned ~= false then
+            local recLine = rec.skillLine or PF.RecipeDatabase.ResolveSkillLineId(rec.professionId or rec.profession)
+            if recLine == skillLine then
+                learnedCount = learnedCount + 1
+                local sr = tonumber(rec.scannedAtRank)
+                if sr and (not maxScannedAtRank or sr > maxScannedAtRank) then
+                    maxScannedAtRank = sr
+                end
+                if not rec.hasStaticThresholds and rec.liveDifficulty and rec.liveDifficulty ~= "GRAY" then
+                    hasDynamicThresholds = true
+                end
+            end
+        end
+    end
+
+    local staticCatalog = PF.RecipeDatabase.GetRecipesForProfession(skillLine)
+    local scanMeta = charProfScans[skillLine]
+    local scannedRank = (scanMeta and tonumber(scanMeta.scannedRank)) or maxScannedAtRank
+
+    if learnedCount == 0 and #staticCatalog == 0 then
+        return "UNSCANNED", {
+            status = "UNSCANNED",
+            skillLine = skillLine,
+            profession = profName,
+            currentRank = liveRank,
+            scannedRank = nil,
+            learnedCount = 0,
+            reason = "NEVER_SCANNED",
+        }
+    end
+
+    if scanMeta and scanMeta.needsRescan then
+        return "NEEDS_RESCAN", {
+            status = "NEEDS_RESCAN",
+            skillLine = skillLine,
+            profession = profName,
+            currentRank = liveRank,
+            scannedRank = scannedRank,
+            learnedCount = learnedCount,
+            reason = scanMeta.rescanReason or "NEW_RECIPE_LEARNED",
+        }
+    end
+
+    if hasDynamicThresholds and scannedRank and scannedRank ~= liveRank and loadedModernLine ~= skillLine then
+        return "NEEDS_RESCAN", {
+            status = "NEEDS_RESCAN",
+            skillLine = skillLine,
+            profession = profName,
+            currentRank = liveRank,
+            scannedRank = scannedRank,
+            learnedCount = learnedCount,
+            reason = "SKILL_RANK_CHANGED",
+        }
+    end
+
+    return "READY", {
+        status = "READY",
+        skillLine = skillLine,
+        profession = profName,
+        currentRank = liveRank,
+        scannedRank = scannedRank or liveRank,
+        learnedCount = learnedCount,
+        reason = "OK",
+    }
+end
+
+local function CloseBackgroundTradeSkillWindow()
+    if _G.InCombatLockdown and _G.InCombatLockdown() then return end
+    if _G.C_TradeSkillUI and type(_G.C_TradeSkillUI.CloseTradeSkill) == "function" then
+        pcall(_G.C_TradeSkillUI.CloseTradeSkill)
+    end
+    if _G.ProfessionsFrame and _G.ProfessionsFrame.Hide then
+        pcall(_G.ProfessionsFrame.Hide, _G.ProfessionsFrame)
+    end
+    if _G.CloseTradeSkill then
+        pcall(_G.CloseTradeSkill)
+    end
+    if _G.TradeSkillFrame and _G.TradeSkillFrame.Hide then
+        pcall(_G.TradeSkillFrame.Hide, _G.TradeSkillFrame)
+    end
+end
+
+function PF.RecipeScanner.SyncProfessionRecipes(skillLineOrName, options)
+    options = options or {}
+    local active = PF.RecipeScanner.GetActiveProfession()
+    local skillLine = PF.RecipeDatabase.ResolveSkillLineId(skillLineOrName) or active.skillLine or 164
+    local profName = PF.RecipeDatabase.GetProfessionName(skillLine) or active.name or "Profession"
+
+    PF.RecipeScanner.ScanCurrentProfessionWindow()
+    local status = PF.RecipeScanner.GetProfessionScanStatus(skillLine)
+    if status == "READY" and not options.forceOpen then
+        return true, "READY"
+    end
+
+    if not options.allowOpenWindow then
+        return false, status
+    end
+    if _G.InCombatLockdown and _G.InCombatLockdown() then
+        if not options.quiet then
+            print(string.format("|cffff9900[Profitable]|r Cannot open %s during combat.", profName))
+        end
+        return false, "COMBAT"
+    end
+
+    local ahOpen = PF.AHVerifier and PF.AHVerifier.IsAuctionHouseOpen and PF.AHVerifier.IsAuctionHouseOpen()
+    if ahOpen and not options.userClickedScan then
+        return false, status
+    end
+
+    local wasShown = IsProfessionFrameShown()
+    local shouldCloseAfter = (options.closeAfterScan == true) and (not wasShown) and (not ahOpen)
+
+    pendingBackgroundScan = {
+        skillLine = skillLine,
+        profession = profName,
+        closeAfterScan = shouldCloseAfter,
+        onComplete = options.onComplete,
+        expiresAt = ((_G.GetTime and _G.GetTime()) or 0) + 3.0,
+    }
+
+    local opened = false
+    if _G.C_TradeSkillUI and _G.C_TradeSkillUI.OpenTradeSkill then
+        local okOpen, res = pcall(_G.C_TradeSkillUI.OpenTradeSkill, skillLine)
+        if okOpen and res ~= false then
+            opened = true
+        end
+    end
+
+    if not opened then
+        local castName = (profName == "Mining") and "Smelting" or profName
+        if castName and _G.CastSpellByName then
+            local okCast = pcall(_G.CastSpellByName, castName)
+            opened = okCast
+        end
+    end
+
+    if not opened then
+        pendingBackgroundScan = nil
+        return false, status
+    end
+
+    local scannedNow = PF.RecipeScanner.ScanCurrentProfessionWindow()
+    local afterStatus = PF.RecipeScanner.GetProfessionScanStatus(skillLine)
+    if scannedNow > 0 and afterStatus == "READY" then
+        local cb = pendingBackgroundScan and pendingBackgroundScan.onComplete
+        local doClose = pendingBackgroundScan and pendingBackgroundScan.closeAfterScan
+        pendingBackgroundScan = nil
+        if doClose then
+            CloseBackgroundTradeSkillWindow()
+        end
+        if type(cb) == "function" then
+            pcall(cb, skillLine)
+        end
+        return true, "READY"
+    end
+
+    return true, "SCANNING"
+end
+
+function PF.RecipeScanner.GetRecipesForProfession(skillLineOrName, includeTrainer)
+    local skillLine = PF.RecipeDatabase.ResolveSkillLineId(skillLineOrName)
+    if not skillLine then return {} end
+
+    local settings = (Profitable_DB and Profitable_DB.settings) or {}
+    if includeTrainer == nil then
+        includeTrainer = (settings.includeTrainerRecipes ~= false)
+    end
+
+    local liveRank = PF.RecipeScanner.GetProfessionSkill(skillLine)
+    local loadedModernLine = GetLoadedModernSkillLine()
+    local cacheKey = string.format("%d:%s:%s:%s:%d",
+        skillLine,
+        tostring(includeTrainer == true),
+        tostring(liveRank or 0),
+        tostring(loadedModernLine or 0),
+        recipeCacheRevision
+    )
+    if loadedModernLine ~= skillLine and professionRecipesCache[cacheKey] then
+        return professionRecipesCache[cacheKey]
+    end
+
+    local list = {}
+    local seenById = {}
+    local seenByName = {}
+
+    local charRecipes = EnsureCharLevelingTables()
+    local trainerTbl = EnsureTrainerTable(skillLine)
+    local refreshedLiveCount = 0
+
+    for _, rec in pairs(charRecipes) do
+        if type(rec) == "table" then
+            local recLine = rec.skillLine or PF.RecipeDatabase.ResolveSkillLineId(rec.professionId or rec.profession)
+            if recLine == skillLine then
+                rec.skillLine = skillLine
+                local isLearned = (rec.learned ~= false)
+                local cleanKey = StripRecipePrefix(rec.name or ""):lower()
+                local trainerEntry = (not isLearned) and trainerTbl[cleanKey] or nil
+                local isVerifiedTrainer = (not isLearned) and (rec.verifiedTrainer == true or trainerEntry ~= nil)
+                if trainerEntry and trainerEntry.minSkill then
+                    rec.minSkill = trainerEntry.minSkill
+                    rec.source = string.format("Trainer (%d)", trainerEntry.minSkill)
+                end
+
+                if isLearned or (includeTrainer and isVerifiedTrainer) then
+                    local minReq = tonumber(rec.minSkill) or 1
+                    if loadedModernLine == skillLine
+                        and type(rec.recipeId) == "number" and rec.recipeId > 0
+                        and liveRank and liveRank >= minReq
+                        and _G.C_TradeSkillUI and _G.C_TradeSkillUI.GetRecipeInfo then
+                        local okI, rInfo = pcall(_G.C_TradeSkillUI.GetRecipeInfo, rec.recipeId)
+                        if okI and type(rInfo) == "table" then
+                            local freshDiff = PF.RecipeScanner.NormalizeLiveDifficulty(rInfo.difficulty, rInfo.relativeDifficulty, rInfo.numSkillUps)
+                            if freshDiff then
+                                ReconcileThresholdsWithLiveDifficulty(rec, freshDiff, liveRank)
+                                if isLearned then
+                                    refreshedLiveCount = refreshedLiveCount + 1
+                                end
+                            end
+                        end
+                    end
+
+                    local idKey = rec.recipeId
+                    local nameKey = rec.name and rec.name:lower()
+                    if (not idKey or not seenById[idKey]) and (not nameKey or not seenByName[nameKey]) then
+                        if idKey then seenById[idKey] = true end
+                        if nameKey then seenByName[nameKey] = true end
+                        rec.learned = isLearned
+                        rec.needsTrainer = not isLearned
+                        table.insert(list, rec)
+                    end
+                end
+            end
+        end
+    end
+
+    if refreshedLiveCount > 0 and liveRank then
+        RecordProfessionScanMeta(skillLine, liveRank, refreshedLiveCount, false)
+    end
+
+    local hasScannedAny = (#list > 0)
+    local catalog = PF.RecipeDatabase.GetRecipesForProfession(skillLine)
+    for _, base in ipairs(catalog) do
+        local idKey = base.recipeId
+        local nameKey = base.name and base.name:lower()
+        if (not idKey or not seenById[idKey]) and (not nameKey or not seenByName[nameKey]) then
+            local isTrainerSource = (base.source == "Trainer" or base.source == "Vendor" or base.source == nil)
+            if includeTrainer or (not hasScannedAny and isTrainerSource) then
+                if idKey then seenById[idKey] = true end
+                if nameKey then seenByName[nameKey] = true end
+                local copy = {}
+                for k, v in pairs(base) do copy[k] = v end
+                copy.learned = (not hasScannedAny)
+                copy.needsTrainer = hasScannedAny and isTrainerSource
+                copy.hasStaticThresholds = true
+                table.insert(list, copy)
+            end
+        end
+    end
+
+    table.sort(list, function(a, b)
+        if (a.minSkill or 1) ~= (b.minSkill or 1) then
+            return (a.minSkill or 1) < (b.minSkill or 1)
+        end
+        return (a.recipeId or 0) < (b.recipeId or 0)
+    end)
+
+    professionRecipesCache[cacheKey] = list
+    return list
+end
+
+-- Cross-tab synergy helper: checks whether crafting `outputItemId` (or `recipeId`) currently
+-- grants a skill-up ("ORANGE" | "YELLOW" | "GREEN") for the logged-in character.
+function PF.RecipeScanner.GetLiveSkillUpDifficultyForItem(outputItemId, professionOrLine, recipeId)
+    local charRecipes = Profitable_DB and Profitable_DB.charRecipes and Profitable_DB.charRecipes[PF.GetCharacterKey()]
+    if type(charRecipes) ~= "table" then return nil end
+
+    local targetLine = professionOrLine and PF.RecipeDatabase.ResolveSkillLineId(professionOrLine) or nil
+    local matched = nil
+    for _, rec in pairs(charRecipes) do
+        if type(rec) == "table" and rec.learned ~= false then
+            if (recipeId and rec.recipeId == recipeId)
+                or (outputItemId and rec.outputItemId == outputItemId) then
+                if not targetLine or (rec.skillLine or PF.RecipeDatabase.ResolveSkillLineId(rec.profession)) == targetLine then
+                    matched = rec
+                    break
+                end
+            end
+        end
+    end
+    if not matched then return nil end
+
+    local sLine = matched.skillLine or PF.RecipeDatabase.ResolveSkillLineId(matched.profession)
+    local liveRank = sLine and PF.RecipeScanner.GetProfessionSkill(sLine) or nil
+    local diff = nil
+    if PF.LevelingEngine and PF.LevelingEngine.GetDifficultyState and liveRank and matched.gray then
+        diff = PF.LevelingEngine.GetDifficultyState(matched, liveRank)
+    else
+        diff = matched.liveDifficulty
+    end
+    if diff == "ORANGE" or diff == "YELLOW" or diff == "GREEN" then
+        return diff, matched
+    end
+    return nil
+end
+
+function PF.RecipeScanner.HandleSkillMessage(message)
+    if message == nil or (PF.IsSecret and PF.IsSecret(message)) then
+        return nil, nil
+    end
+    if type(message) ~= "string" or message == "" then return nil, nil end
+    local pattern = BuildSkillUpPattern()
+    local profName, newSkillStr = message:match(pattern)
+    if not profName or not newSkillStr then
+        profName, newSkillStr = message:match("skill in (.-) has increased to (%d+)")
+    end
+    local newSkill = tonumber(newSkillStr)
+    if not profName or not newSkill then
+        return nil, nil
+    end
+
+    local skillLine = PF.RecipeDatabase.ResolveSkillLineId(profName)
+    local prevSkill = nil
+    if skillLine then
+        local _, charSkills = EnsureCharLevelingTables()
+        local existing = charSkills[skillLine]
+        prevSkill = existing and tonumber(existing.rank) or nil
+        local maxRank = existing and existing.maxRank or PF.GetNextMilestone(newSkill - 1)
+        RecordSkillRank(skillLine, newSkill, math.max(maxRank, newSkill), true)
+
+        if GetLoadedModernSkillLine() == skillLine then
+            PF.RecipeScanner.ScanModernTradeSkillUI()
+        end
+    end
+
+    local goalReached = false
+    local activePlay = Profitable_DB and Profitable_DB.activePlay
+    if activePlay and activePlay.targetSkill and (activePlay.skillLine == skillLine or activePlay.profession == profName) then
+        local settings = Profitable_DB and Profitable_DB.settings
+        local customGoal = settings and settings.levelingTargetMode == "CUSTOM" and tonumber(settings.levelingCustomTargetSkill) or nil
+        local trackedGoal = activePlay.goalTargetSkill or activePlay.requestedTargetSkill or activePlay.reachedSkill or activePlay.targetSkill
+        if customGoal and customGoal ~= trackedGoal then
+            Profitable_DB.activePlay = nil
+        else
+            local priorSkill = tonumber(activePlay.liveSkill) or prevSkill or tonumber(activePlay.startSkill) or 0
+            activePlay.liveSkill = newSkill
+            if not activePlay.goalReached and newSkill >= activePlay.targetSkill then
+                activePlay.goalReached = true
+                if priorSkill < activePlay.targetSkill then
+                    goalReached = true
+                    print(string.format(
+                        "|cff00ff88[Profitable]|r Leveling goal reached! %s hit skill %d (target: %d). Stop crafting to save remaining materials!",
+                        profName, newSkill, activePlay.targetSkill
+                    ))
+                end
+            end
+        end
+    end
+
+    if skillLine and Profitable_DB and PF.LevelingEngine and PF.LevelingEngine.FindTopPlays then
+        local activeProf = PF.RecipeScanner.GetActiveProfession()
+        local verifierBusy = PF.AHVerifier and PF.AHVerifier.IsRunning and PF.AHVerifier.IsRunning()
+        if activeProf and activeProf.skillLine == skillLine and not verifierBusy then
+            local dataStatus = PF.GetAHDataStatus and PF.GetAHDataStatus() or "FRESH"
+            local scanStatus = PF.RecipeScanner.GetProfessionScanStatus(skillLine)
+            if dataStatus ~= "NO_DATA" and scanStatus == "READY" then
+                local topPlays, evaluated = PF.LevelingEngine.FindTopPlays(skillLine, newSkill)
+                Profitable_DB.lastLevelingPlays = topPlays
+                if PF.AHVerifier and PF.AHVerifier.StoreLevelingEvaluatedPool then
+                    PF.AHVerifier.StoreLevelingEvaluatedPool(skillLine, evaluated)
+                end
+            end
+        end
+    end
+
+    for _, cb in ipairs(skillupCallbacks) do
+        pcall(cb, profName, newSkill, skillLine, goalReached)
+    end
+
+    if PF.DetailWindow and PF.DetailWindow.OnSkillUp then
+        PF.DetailWindow.OnSkillUp(profName, newSkill, skillLine, goalReached)
+    end
+    if PF.SideWindow and PF.SideWindow.RefreshIfShown then
+        PF.SideWindow.RefreshIfShown()
+    elseif PF.SideWindow and PF.SideWindow.Refresh and PF.SideWindow.frame
+        and (not PF.SideWindow.frame.IsShown or PF.SideWindow.frame:IsShown()) then
+        PF.SideWindow.Refresh()
+    end
+
+    return profName, newSkill, goalReached
+end
+
+function PF.RecipeScanner.DebugDump()
+    local active = PF.RecipeScanner.GetActiveProfession()
+    local scanStatus, scanInfo = PF.RecipeScanner.GetProfessionScanStatus(active.skillLine)
+    print(string.format("|cff00ccff[Profitable Debug]|r Active: %s (id=%s) Skill: %d/%d | Scan: %s (scannedRank=%s)",
+        tostring(active.name), tostring(active.skillLine), tonumber(active.rank) or 0, tonumber(active.maxRank) or 0,
+        tostring(scanStatus), tostring(scanInfo and scanInfo.scannedRank)))
+    if _G.C_TradeSkillUI and _G.C_TradeSkillUI.GetAllRecipeIDs and _G.C_TradeSkillUI.GetRecipeInfo then
+        local okIds, ids = pcall(_G.C_TradeSkillUI.GetAllRecipeIDs)
+        if okIds and type(ids) == "table" and #ids > 0 then
+            local counts = { ORANGE = 0, YELLOW = 0, GREEN = 0, GRAY = 0, NIL = 0 }
+            for _, rId in ipairs(ids) do
+                local okI, info = pcall(_G.C_TradeSkillUI.GetRecipeInfo, rId)
+                if okI and type(info) == "table" then
+                    local norm = PF.RecipeScanner.NormalizeLiveDifficulty(info.difficulty, info.relativeDifficulty, info.numSkillUps)
+                    counts[norm or "NIL"] = (counts[norm or "NIL"] or 0) + 1
+                end
+            end
+            print(string.format("  C_TradeSkillUI Recipes (%d total): O=%d Y=%d G=%d Gr=%d Nil=%d",
+                #ids, counts.ORANGE, counts.YELLOW, counts.GREEN, counts.GRAY, counts.NIL))
+            return counts
+        end
+    end
+    return nil
+end
+
 function PF.RecipeScanner.Init()
     if PF.RecipeScanner._initialized then return end
     PF.RecipeScanner._initialized = true
@@ -1603,13 +2621,28 @@ function PF.RecipeScanner.Init()
         pcall(frame.RegisterEvent, frame, "TRADE_SKILL_LIST_UPDATE")
         pcall(frame.RegisterEvent, frame, "TRADE_SKILL_ITEM_CRAFTED_RESULT")
         pcall(frame.RegisterEvent, frame, "NEW_RECIPE_LEARNED")
+        pcall(frame.RegisterEvent, frame, "TRAINER_SHOW")
+        pcall(frame.RegisterEvent, frame, "TRAINER_UPDATE")
         pcall(frame.RegisterEvent, frame, "CRAFT_SHOW")
         pcall(frame.RegisterEvent, frame, "CRAFT_UPDATE")
         pcall(frame.RegisterEvent, frame, "PLAYER_ENTERING_WORLD")
         pcall(frame.RegisterEvent, frame, "SKILL_LINES_CHANGED")
+        pcall(frame.RegisterEvent, frame, "CHAT_MSG_SKILL")
         pcall(frame.RegisterEvent, frame, "CHAT_MSG_LOOT")
         pcall(frame.RegisterEvent, frame, "UNIT_SPELLCAST_SUCCEEDED")
         frame:SetScript("OnEvent", function(_, event, arg1, arg2, arg3)
+            if event == "CHAT_MSG_SKILL" then
+                if PF.IsSecret and PF.IsSecret(arg1) then return end
+                PF.RecipeScanner.HandleSkillMessage(arg1)
+                return
+            end
+            if event == "TRAINER_SHOW" or event == "TRAINER_UPDATE" then
+                PF.RecipeScanner.ScanTrainerWindow()
+                if PF.SideWindow and PF.SideWindow.RefreshIfShown then
+                    PF.SideWindow.RefreshIfShown()
+                end
+                return
+            end
             if event == "TRADE_SKILL_ITEM_CRAFTED_RESULT" then
                 if type(arg1) == "table" and not (PF.IsSecret and PF.IsSecret(arg1)) then
                     local link = arg1.hyperlink
@@ -1638,6 +2671,7 @@ function PF.RecipeScanner.Init()
                 return
             end
             if event == "PLAYER_ENTERING_WORLD" or event == "SKILL_LINES_CHANGED" then
+                PF.RecipeScanner.GetCharacterProfessions()
                 local changed = PF.RecipeScanner.RepairSavedRecipeProfessions()
                 if changed > 0 and PF.SideWindow and PF.SideWindow.frame
                     and (not PF.SideWindow.frame.IsShown or PF.SideWindow.frame:IsShown())
@@ -1647,15 +2681,56 @@ function PF.RecipeScanner.Init()
                 return
             end
 
+            if event == "NEW_RECIPE_LEARNED" then
+                local scanned = PF.RecipeScanner.ScanCurrentProfessionWindow()
+                if scanned == 0 then
+                    local active = PF.RecipeScanner.GetActiveProfession()
+                    if active and active.skillLine then
+                        RecordProfessionScanMeta(active.skillLine, nil, nil, true, "NEW_RECIPE_LEARNED")
+                        PF.RecipeScanner.InvalidateCache()
+                    end
+                end
+                if PF.SideWindow and PF.SideWindow.RefreshIfShown then
+                    PF.SideWindow.RefreshIfShown()
+                end
+                return
+            end
+
             local scanned = PF.RecipeScanner.ScanCurrentProfessionWindow()
             if scanned == 0 and not pendingScanRetry
-                and (event == "TRADE_SKILL_SHOW" or event == "TRADE_SKILL_DATA_SOURCE_CHANGED" or event == "NEW_RECIPE_LEARNED")
+                and (event == "TRADE_SKILL_SHOW" or event == "TRADE_SKILL_DATA_SOURCE_CHANGED")
                 and _G.C_Timer and _G.C_Timer.After then
                 pendingScanRetry = true
                 _G.C_Timer.After(0.25, function()
                     pendingScanRetry = false
-                    PF.RecipeScanner.ScanCurrentProfessionWindow()
+                    local retryCount = PF.RecipeScanner.ScanCurrentProfessionWindow()
+                    if retryCount > 0 and PF.SideWindow and PF.SideWindow.OnProfessionWindowScanned then
+                        PF.SideWindow.OnProfessionWindowScanned()
+                    end
                 end)
+            end
+
+            if pendingBackgroundScan then
+                local now = (_G.GetTime and _G.GetTime()) or 0
+                if pendingBackgroundScan.expiresAt and now > pendingBackgroundScan.expiresAt then
+                    pendingBackgroundScan = nil
+                elseif scanned > 0 then
+                    local req = pendingBackgroundScan
+                    local st = PF.RecipeScanner.GetProfessionScanStatus(req.skillLine)
+                    if st == "READY" then
+                        pendingBackgroundScan = nil
+                        if req.closeAfterScan then
+                            CloseBackgroundTradeSkillWindow()
+                        end
+                        if type(req.onComplete) == "function" then
+                            pcall(req.onComplete, req.skillLine)
+                        end
+                    end
+                end
+            end
+
+            if scanned > 0 and PF.SideWindow and PF.SideWindow.OnProfessionWindowScanned then
+                PF.SideWindow.OnProfessionWindowScanned()
             end
 
             if pendingOpenRecipe then

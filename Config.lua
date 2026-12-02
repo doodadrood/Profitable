@@ -22,10 +22,13 @@ end
 Profitable_DB = Profitable_DB or {}
 _G.Profitable_DB = Profitable_DB
 
+local MILESTONES = { 75, 150, 225, 300 }
+
 local defaultConfig = {
-    version = 4,
+    version = 5,
     settings = {
         enabled = true,
+        activeTab = "PROFIT",                    -- "PROFIT" | "LEVELING" | "REPUTATION"
         ahCutRate = 0.05,                        -- Standard 5% faction AH cut (auto-switches to 15% at Neutral AH)
         deductExpectedDeposit = true,            -- Deduct expected AH deposit risk for slow-moving gear on Craft & AH
         maxCalculationSeconds = 90,              -- 1.5 minute calculation/verification cap
@@ -48,6 +51,7 @@ local defaultConfig = {
         assumeCanDisenchant = true,              -- Include Disenchant plays (Buy & DE and Craft & DE)
         showCraftPlays = true,                   -- Include Crafting plays (Craft & AH and Craft & Vendor)
         showVendorPlays = true,                  -- Include direct AH -> NPC Vendor arbitrage plays
+        profitSkillUpsOnly = false,              -- Optional Profit-tab filter: only crafting plays that also grant skill-ups
         buyoutOnly = true,                       -- Strictly exclude bid-only AH listings without a buyout price
         useIntermediateCrafting = true,          -- Consider smelting ore->bars / cloth->bolts when cheaper than buying bar/bolt
         useHistoricalSpikeGuard = true,          -- Cap spiked exit prices using SQLite 14-day median when MarketFeed is present
@@ -65,17 +69,42 @@ local defaultConfig = {
         onboardingDismissed = false,             -- Show welcome/AH-scan popup on startup until user clicks OK / Got It
         staleDataThresholdSeconds = 86400,       -- Require a fresh AH scan when cached data is older than 24 hours
         customBudgetCopper = 0,                  -- 0 = Auto (use full character gold); >0 = cap spending budget (in copper)
+
+        -- Leveling Tab settings (integrated from Leveling Lad)
+        levelingTargetMode = "MILESTONE",        -- "PLUS5" | "PLUS10" | "MILESTONE" | "CUSTOM"
+        levelingTargetSkillRank = 0,             -- 0 = auto next milestone (75/150/225/300); >0 = explicit target skill
+        levelingCustomTargetSkill = 75,          -- Used when levelingTargetMode == "CUSTOM"
+        levelingSelectedProfession = nil,        -- Active skillLine ID or profession name (nil = auto-detect)
+        levelingRecoveryMode = "VENDOR",         -- "VENDOR" | "AH" | "DE" | "NONE"
+        levelingProfitableOnly = false,          -- Only show leveling plays with netCost <= 0 (profitable or break-even)
+        levelingRiskTolerance = "SAFE",          -- "SAFE" | "BALANCED" | "AGGRESSIVE"
+        includeTrainerRecipes = true,            -- Look ahead to verified trainer-taught recipes in Leveling tab
+        includeVendorArbitrage = true,           -- Price unlimited NPC vendor reagents at vendor rates in Leveling & Rep
+        autoScanProfession = true,               -- Auto-sync active TradeSkill window outside AH when recipes need scanning
+
+        -- Reputation & Currency Tab settings (extensible provider registry)
+        repSelectedProvider = "SUPPLY_FACTION",  -- "ALL" or specific provider id (e.g. "SUPPLY_FACTION")
+        repGoalKind = "REPUTATION",              -- "REPUTATION" | "CURRENCY"
+        repReputationGoal = 500,                 -- Default reputation goal amount
+        repTargetStanding = "REVERED",           -- Default rep planner goal standing
+        repCurrencyGoal = 50,                    -- Default currency planner goal (e.g. +50 Merchant's Favor)
     },
     charRecipes = {},     -- [charKey] = { [recipeKey] = recipeTable }
+    charSkills = {},      -- [charKey] = { [skillLine] = { name, rank, maxRank, skillLine } }
+    charProfScans = {},   -- [charKey] = { [skillLine] = { scannedAt, scannedRank, recipeCount, needsRescan } }
+    trainerRecipes = {},  -- [skillLine] = { [nameLower] = { name, minSkill, trainerCost, outputItemId } }
     vendorBuyPrices = {}, -- [itemId] = copperPrice (learned dynamically from vendors + static DB)
     vendorAlerts = {},    -- Recent limited-supply vendor arbitrage opportunities found at NPCs
     itemCache = {},       -- [itemId] = { name, link, quality, itemLevel, classID, subClassID, invType, texture, vendorSell }
     orderBookCache = {},        -- [itemId] = { timestamp = 0, listings = { { unitPrice = 0, quantity = 0 }, ... } }
-    lastTopPlays = {},          -- Cached top 5 opportunities from most recent run
+    lastTopPlays = {},          -- Cached top 5 profitable opportunities from most recent run
     lastHonorableMentions = {}, -- Cached honorable mention plays (Top Craft & Top Vendor)
-    activePlay = nil,           -- Currently tracked opportunity in DetailWindow
+    lastLevelingPlays = {},     -- Cached top 5 leveling plays
+    lastRoadmap = nil,          -- Cached multi-step milestone roadmap
+    lastReputationPlays = nil,  -- Cached top Reputation & Currency plays (per provider / active view)
+    activePlay = nil,           -- Currently tracked play in DetailWindow (profit, leveling, roadmap, or rep/currency)
     purchasedInMail = {},       -- [charKey] = { [itemId] = { count = 0, updatedAt = 0, lastBagCount = 0 } }
-    snoozedPlays = {},          -- [snoozeKey] = { key, itemId, itemName, itemLink, actionType, actionLabel, snoozedAt, expiresAt, reason }
+    snoozedPlays = {},          -- [snoozeKey] = { key, tab, itemId, recipeId, itemName, itemLink, actionType, actionLabel, snoozedAt, expiresAt, reason }
 }
 
 local function ApplyDefaults(target, defaults)
@@ -153,14 +182,94 @@ end
 -- Returns: effectiveBudgetCopper, isCapped, playerGoldCopper, customBudgetCopper
 -- Defaults to full current character gold when customBudgetCopper == 0.
 -- When a custom budget cap is set, caps to min(playerGold, customBudgetCopper).
-function PF.GetEffectiveBudget()
+function PF.GetEffectiveBudget(budgetOverride)
     local playerGold = (PF.Formatter and PF.Formatter.GetPlayerGold and PF.Formatter.GetPlayerGold()) or 0
+    if type(budgetOverride) == "number" then
+        local ov = math.max(0, math.floor(budgetOverride))
+        if ov > 0 then
+            return ov, true, playerGold, ov
+        end
+        return playerGold, false, playerGold, 0
+    end
     local custom = Profitable_DB and Profitable_DB.settings and tonumber(Profitable_DB.settings.customBudgetCopper) or 0
     custom = math.max(0, math.floor(custom))
     if custom > 0 then
         return math.min(playerGold, custom), true, playerGold, custom
     end
     return playerGold, false, playerGold, 0
+end
+
+-- Returns the next classic profession bracket milestone (75, 150, 225, 300) strictly above currentSkill.
+function PF.GetNextMilestone(currentSkill, maxRank)
+    currentSkill = math.max(0, math.floor(tonumber(currentSkill) or 1))
+    for _, m in ipairs(MILESTONES) do
+        if currentSkill < m then
+            return m
+        end
+    end
+    if type(maxRank) == "number" and maxRank > currentSkill then
+        return math.floor(maxRank)
+    end
+    return 300
+end
+
+-- Resolves the effective target skill rank from settings or an explicit override.
+function PF.GetTargetSkill(currentSkill, maxRank, targetOverride)
+    currentSkill = math.max(1, math.floor(tonumber(currentSkill) or 1))
+    local ceiling = math.max(300, math.floor(tonumber(maxRank) or 300))
+
+    if type(targetOverride) == "number" and targetOverride > currentSkill then
+        return math.min(ceiling, math.floor(targetOverride))
+    end
+
+    local settings = (Profitable_DB and Profitable_DB.settings) or {}
+    local mode = settings.levelingTargetMode or "MILESTONE"
+    local explicit = tonumber(settings.levelingTargetSkillRank) or 0
+
+    if mode == "PLUS5" then
+        return math.min(ceiling, currentSkill + 5)
+    elseif mode == "PLUS10" then
+        return math.min(ceiling, currentSkill + 10)
+    elseif mode == "CUSTOM" then
+        local custom = tonumber(settings.levelingCustomTargetSkill) or explicit
+        if custom and custom > currentSkill then
+            return math.min(ceiling, math.floor(custom))
+        end
+        return math.min(ceiling, currentSkill + 5)
+    end
+
+    if explicit > currentSkill then
+        return math.min(ceiling, math.floor(explicit))
+    end
+    return math.min(ceiling, PF.GetNextMilestone(currentSkill, maxRank))
+end
+
+-- Clears a stale active leveling play when the user changes their target skill goal.
+function PF.SyncActivePlayWithGoal(explicitNewGoal)
+    local newGoal = tonumber(explicitNewGoal)
+    if type(Profitable_DB) == "table" and type(Profitable_DB.activePlay) == "table" then
+        local ap = Profitable_DB.activePlay
+        if ap.playKind == "LEVELING" or ap.playKind == "ROADMAP" or ap.isRoadmap or (ap.pointsGained and ap.expectedCrafts) then
+            if not newGoal then
+                local rank, maxRank = 1, 300
+                if PF.RecipeScanner and PF.RecipeScanner.GetProfessionSkill then
+                    local r, m = PF.RecipeScanner.GetProfessionSkill(ap.skillLine or ap.profession)
+                    rank = r or ap.liveSkill or ap.startSkill or 1
+                    maxRank = m or 300
+                end
+                newGoal = PF.GetTargetSkill(rank, maxRank)
+            end
+            local detailShown = PF.DetailWindow and PF.DetailWindow.frame
+                and (not PF.DetailWindow.frame.IsShown or PF.DetailWindow.frame:IsShown())
+            local trackedGoal = ap.goalTargetSkill or ap.requestedTargetSkill or ap.reachedSkill or ap.targetSkill
+            if not detailShown or trackedGoal ~= newGoal then
+                Profitable_DB.activePlay = nil
+            end
+        end
+    end
+    if PF.DetailWindow and PF.DetailWindow.ClearStaleLevelingPlay then
+        PF.DetailWindow.ClearStaleLevelingPlay(newGoal)
+    end
 end
 
 -- Returns 0.15 (15%) if at a Neutral Auction House (Booty Bay / Gadgetzan / Everlook),
@@ -236,6 +345,105 @@ function PF.GetSnoozeKey(oppOrCandidate)
         return "ITEM:" .. tostring(math.floor(oppOrCandidate.itemId))
     end
     return oppOrCandidate.endResultKey or oppOrCandidate.id
+end
+
+function PF.GetLevelingSnoozeKey(playOrRecipe)
+    if type(playOrRecipe) == "string" and playOrRecipe ~= "" then
+        return playOrRecipe
+    end
+    if type(playOrRecipe) == "number" and playOrRecipe > 0 then
+        return "LEVEL_RECIPE:" .. tostring(math.floor(playOrRecipe))
+    end
+    if type(playOrRecipe) ~= "table" then
+        return nil
+    end
+
+    local rId = playOrRecipe.recipeId or (playOrRecipe.recipe and playOrRecipe.recipe.recipeId)
+    if type(rId) == "number" and rId > 0 then
+        return "LEVEL_RECIPE:" .. tostring(math.floor(rId))
+    end
+
+    local outId = playOrRecipe.outputItemId or (playOrRecipe.recipe and playOrRecipe.recipe.outputItemId)
+    if type(outId) == "number" and outId > 0 then
+        return "LEVEL_ITEM:" .. tostring(math.floor(outId))
+    end
+
+    local rName = playOrRecipe.recipeName or playOrRecipe.name or (playOrRecipe.recipe and playOrRecipe.recipe.name)
+    local sLine = playOrRecipe.skillLine or (playOrRecipe.recipe and playOrRecipe.recipe.skillLine) or 0
+    if type(rName) == "string" and rName ~= "" then
+        return string.format("LEVEL_NAME:%s:%s", tostring(sLine), rName:lower())
+    end
+    return nil
+end
+
+function PF.IsLevelingPlaySnoozed(playOrRecipe, nowOverride)
+    local snoozed = Profitable_DB and Profitable_DB.snoozedPlays
+    if type(snoozed) ~= "table" or next(snoozed) == nil then
+        return false, nil
+    end
+    local key = PF.GetLevelingSnoozeKey(playOrRecipe)
+    local entry = key and snoozed[key] or nil
+    if not entry and type(playOrRecipe) == "table" then
+        local outId = playOrRecipe.outputItemId or (playOrRecipe.recipe and playOrRecipe.recipe.outputItemId)
+        if type(outId) == "number" and outId > 0 then
+            entry = snoozed["LEVEL_ITEM:" .. tostring(math.floor(outId))]
+        end
+    end
+    if type(entry) ~= "table" then
+        return false, nil
+    end
+    local now = (type(nowOverride) == "number") and nowOverride or ((_G.time and _G.time()) or 0)
+    if type(entry.expiresAt) == "number" and entry.expiresAt > 0 and now >= entry.expiresAt then
+        snoozed[entry.key or key] = nil
+        return false, nil
+    end
+    return true, entry
+end
+
+function PF.SnoozeLevelingPlay(playOrRecipe, durationSeconds, reason)
+    local key = PF.GetLevelingSnoozeKey(playOrRecipe)
+    if not key then
+        return nil
+    end
+    Profitable_DB = Profitable_DB or {}
+    Profitable_DB.snoozedPlays = Profitable_DB.snoozedPlays or {}
+
+    local now = (_G.time and _G.time()) or 0
+    local defaultDur = (Profitable_DB.settings and tonumber(Profitable_DB.settings.snoozeDurationSeconds)) or 86400
+    local dur = (durationSeconds == nil) and defaultDur or math.max(0, math.floor(tonumber(durationSeconds) or 0))
+    local expiresAt = (dur > 0) and (now + dur) or 0
+
+    local rId = (type(playOrRecipe) == "table") and (playOrRecipe.recipeId or (playOrRecipe.recipe and playOrRecipe.recipe.recipeId)) or nil
+    local outId = (type(playOrRecipe) == "table") and (playOrRecipe.outputItemId or (playOrRecipe.recipe and playOrRecipe.recipe.outputItemId)) or nil
+    local itemName = (type(playOrRecipe) == "table") and (playOrRecipe.recipeName or playOrRecipe.name or (playOrRecipe.recipe and playOrRecipe.recipe.name)) or nil
+    local itemLink = (type(playOrRecipe) == "table") and (playOrRecipe.outputLink or playOrRecipe.itemLink) or nil
+    local profession = (type(playOrRecipe) == "table") and (playOrRecipe.profession or (playOrRecipe.recipe and playOrRecipe.recipe.profession)) or nil
+    local skillLine = (type(playOrRecipe) == "table") and (playOrRecipe.skillLine or (playOrRecipe.recipe and playOrRecipe.recipe.skillLine)) or nil
+
+    if not itemName and outId and PF.VendorDatabase and PF.VendorDatabase.GetItemMetadata then
+        local meta = PF.VendorDatabase.GetItemMetadata(outId, itemLink, true)
+        itemName = meta and meta.name
+    end
+
+    local entry = {
+        key = key,
+        tab = "LEVELING",
+        recipeId = rId,
+        outputItemId = outId,
+        itemId = outId,
+        itemName = itemName or key,
+        itemLink = itemLink,
+        profession = profession,
+        skillLine = skillLine,
+        actionType = "LEVELING",
+        actionLabel = profession and ("Level " .. profession) or "Leveling",
+        snoozedAt = now,
+        expiresAt = expiresAt,
+        durationSeconds = dur,
+        reason = reason or ((dur == 0) and "permanent" or "manual"),
+    }
+    Profitable_DB.snoozedPlays[key] = entry
+    return entry
 end
 
 function PF.PruneExpiredSnoozes(nowOverride)
@@ -326,16 +534,25 @@ function PF.UnsnoozePlay(keyOrQuery)
         return false, nil
     end
     if type(keyOrQuery) == "number" then
-        local k1 = "ITEM:" .. tostring(math.floor(keyOrQuery))
-        local k2 = "DE_MAT:" .. tostring(math.floor(keyOrQuery))
-        if Profitable_DB.snoozedPlays[k1] then
-            local removed = Profitable_DB.snoozedPlays[k1]
-            Profitable_DB.snoozedPlays[k1] = nil
-            return true, removed
-        elseif Profitable_DB.snoozedPlays[k2] then
-            local removed = Profitable_DB.snoozedPlays[k2]
-            Profitable_DB.snoozedPlays[k2] = nil
-            return true, removed
+        local n = math.floor(keyOrQuery)
+        local keys = {
+            "ITEM:" .. tostring(n),
+            "DE_MAT:" .. tostring(n),
+            "LEVEL_RECIPE:" .. tostring(n),
+            "LEVEL_ITEM:" .. tostring(n),
+        }
+        for _, k in ipairs(keys) do
+            if Profitable_DB.snoozedPlays[k] then
+                local removed = Profitable_DB.snoozedPlays[k]
+                Profitable_DB.snoozedPlays[k] = nil
+                return true, removed
+            end
+        end
+        for k, entry in pairs(Profitable_DB.snoozedPlays) do
+            if type(entry) == "table" and (entry.recipeId == n or entry.outputItemId == n or entry.itemId == n) then
+                Profitable_DB.snoozedPlays[k] = nil
+                return true, entry
+            end
         end
         return false, nil
     end
@@ -650,6 +867,24 @@ function PF.LoadConfig(customDB)
         Profitable_DB.lastHonorableMentions = {}
         Profitable_DB.activePlay = nil
         Profitable_DB.version = 4
+    end
+
+    -- v5 migration: integrated Leveling + Reputation tabs; import trainerRecipes from LevelingLad_DB if present
+    if prevVersion > 0 and prevVersion < 5 then
+        if type(_G.LevelingLad_DB) == "table" and type(_G.LevelingLad_DB.trainerRecipes) == "table" then
+            Profitable_DB.trainerRecipes = Profitable_DB.trainerRecipes or {}
+            for skillLine, bucket in pairs(_G.LevelingLad_DB.trainerRecipes) do
+                if type(bucket) == "table" then
+                    Profitable_DB.trainerRecipes[skillLine] = Profitable_DB.trainerRecipes[skillLine] or {}
+                    for k, v in pairs(bucket) do
+                        if Profitable_DB.trainerRecipes[skillLine][k] == nil then
+                            Profitable_DB.trainerRecipes[skillLine][k] = v
+                        end
+                    end
+                end
+            end
+        end
+        Profitable_DB.version = 5
     end
 
     return Profitable_DB

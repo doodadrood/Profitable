@@ -392,7 +392,13 @@ local function EnsureDetailFrame()
         local opp = currentOpportunity
         local isPerm = (_G.IsShiftKeyDown and _G.IsShiftKeyDown()) == true
         detailFrame:Hide()
-        if PF.SideWindow and PF.SideWindow.SnoozeOpportunity then
+        if opp.isLevelingPlay or opp.playKind == "LEVELING" then
+            if PF.SideWindow and PF.SideWindow.SnoozeLevelingPlay then
+                PF.SideWindow.SnoozeLevelingPlay(opp, isPerm)
+            elseif PF.SnoozeLevelingPlay then
+                PF.SnoozeLevelingPlay(opp, isPerm and 0 or nil, isPerm and "permanent" or "manual")
+            end
+        elseif PF.SideWindow and PF.SideWindow.SnoozeOpportunity then
             PF.SideWindow.SnoozeOpportunity(opp, isPerm)
         elseif PF.SnoozePlay then
             PF.SnoozePlay(opp, isPerm and 0 or nil, isPerm and "permanent" or "manual")
@@ -421,12 +427,17 @@ local function EnsureDetailFrame()
     end
     titleBtn:SetScript("OnClick", function()
         if currentOpportunity then
-            HandleItemLinkClick(currentOpportunity.itemId, currentOpportunity.itemName, currentOpportunity.itemLink)
+            local id = currentOpportunity.itemId or currentOpportunity.outputItemId
+            local name = currentOpportunity.itemName or currentOpportunity.recipeName or currentOpportunity.playTitle
+            local link = currentOpportunity.itemLink or currentOpportunity.outputLink
+            HandleItemLinkClick(id, name, link)
         end
     end)
     titleBtn:SetScript("OnEnter", function(self)
         if currentOpportunity then
-            ShowItemTooltip(self, currentOpportunity.itemId, currentOpportunity.itemLink)
+            local id = currentOpportunity.itemId or currentOpportunity.outputItemId
+            local link = currentOpportunity.itemLink or currentOpportunity.outputLink
+            ShowItemTooltip(self, id, link)
         end
     end)
     titleBtn:SetScript("OnLeave", function()
@@ -440,6 +451,85 @@ local function EnsureDetailFrame()
         if metricsText.SetWidth then metricsText:SetWidth(450) end
         if metricsText.SetJustifyH then metricsText:SetJustifyH("LEFT") end
     end
+
+    -- Quantity Adjuster Bar (shown for Leveling & Rep/Currency plays so users can scale crafts/turn-ins live)
+    local qtyBar = CreateFrame("Frame", "PF_DetailQtyBar", detailFrame)
+    if qtyBar.SetSize then qtyBar:SetSize(450, 26) end
+    if qtyBar.SetPoint then qtyBar:SetPoint("TOPLEFT", detailFrame, "TOPLEFT", 14, -102) end
+    SetBackdropSafe(qtyBar, 0.08, 0.13, 0.18, 0.94)
+
+    local qtyLabel = qtyBar.CreateFontString and qtyBar:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    if qtyLabel then
+        if qtyLabel.SetPoint then qtyLabel:SetPoint("LEFT", qtyBar, "LEFT", 8, 0) end
+        if qtyLabel.SetText then qtyLabel:SetText("Adjust Qty:") end
+    end
+
+    local qtyMinusBtn = CreateFrame("Button", "PF_DetailQtyMinusBtn", qtyBar, "UIPanelButtonTemplate")
+    if qtyMinusBtn.SetSize then qtyMinusBtn:SetSize(22, 20) end
+    if qtyMinusBtn.SetPoint then qtyMinusBtn:SetPoint("LEFT", qtyLabel, "RIGHT", 8, 0) end
+    if qtyMinusBtn.SetText then qtyMinusBtn:SetText("-") end
+
+    local qtyInput = CreateFrame("EditBox", "PF_DetailQtyInput", qtyBar, "InputBoxTemplate")
+    if qtyInput.SetSize then qtyInput:SetSize(44, 18) end
+    if qtyInput.SetPoint then qtyInput:SetPoint("LEFT", qtyMinusBtn, "RIGHT", 8, 0) end
+    if qtyInput.SetAutoFocus then qtyInput:SetAutoFocus(false) end
+
+    local qtyPlusBtn = CreateFrame("Button", "PF_DetailQtyPlusBtn", qtyBar, "UIPanelButtonTemplate")
+    if qtyPlusBtn.SetSize then qtyPlusBtn:SetSize(22, 20) end
+    if qtyPlusBtn.SetPoint then qtyPlusBtn:SetPoint("LEFT", qtyInput, "RIGHT", 6, 0) end
+    if qtyPlusBtn.SetText then qtyPlusBtn:SetText("+") end
+
+    local qtyResetBtn = CreateFrame("Button", "PF_DetailQtyResetBtn", qtyBar, "UIPanelButtonTemplate")
+    if qtyResetBtn.SetSize then qtyResetBtn:SetSize(52, 20) end
+    if qtyResetBtn.SetPoint then qtyResetBtn:SetPoint("LEFT", qtyPlusBtn, "RIGHT", 6, 0) end
+    if qtyResetBtn.SetText then qtyResetBtn:SetText("Reset") end
+
+    local qtyHintText = qtyBar.CreateFontString and qtyBar:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    if qtyHintText then
+        if qtyHintText.SetPoint then qtyHintText:SetPoint("LEFT", qtyResetBtn, "RIGHT", 8, 0) end
+        if qtyHintText.SetPoint then qtyHintText:SetPoint("RIGHT", qtyBar, "RIGHT", -8, 0) end
+        if qtyHintText.SetJustifyH then qtyHintText:SetJustifyH("RIGHT") end
+    end
+
+    qtyMinusBtn:SetScript("OnClick", function()
+        if not currentOpportunity then return end
+        local step = (_G.IsShiftKeyDown and _G.IsShiftKeyDown()) and 5 or 1
+        local cur = (currentOpportunity.isReputationPlay or currentOpportunity.isSupplyPlay)
+            and (currentOpportunity.turnInsNeeded or 1)
+            or (currentOpportunity.expectedCrafts or 1)
+        PF.DetailWindow.SetCustomQuantity(math.max(1, cur - step))
+    end)
+    qtyPlusBtn:SetScript("OnClick", function()
+        if not currentOpportunity then return end
+        local step = (_G.IsShiftKeyDown and _G.IsShiftKeyDown()) and 5 or 1
+        local cur = (currentOpportunity.isReputationPlay or currentOpportunity.isSupplyPlay)
+            and (currentOpportunity.turnInsNeeded or 1)
+            or (currentOpportunity.expectedCrafts or 1)
+        PF.DetailWindow.SetCustomQuantity(math.min(999, cur + step))
+    end)
+    qtyInput:SetScript("OnEnterPressed", function(self)
+        local raw = self.GetText and self:GetText() or ""
+        local n = tonumber((raw:gsub("[^%d]", "")))
+        if n and n >= 1 then
+            PF.DetailWindow.SetCustomQuantity(math.min(999, math.floor(n)))
+        end
+        if self.ClearFocus then pcall(self.ClearFocus, self) end
+    end)
+    qtyResetBtn:SetScript("OnClick", function()
+        if not currentOpportunity then return end
+        local defQty = (currentOpportunity.isReputationPlay or currentOpportunity.isSupplyPlay)
+            and (currentOpportunity.defaultTurnIns or 1)
+            or (currentOpportunity.defaultExpectedCrafts or currentOpportunity.expectedCrafts or 1)
+        PF.DetailWindow.SetCustomQuantity(defQty)
+    end)
+
+    qtyBar.label = qtyLabel
+    qtyBar.minusBtn = qtyMinusBtn
+    qtyBar.input = qtyInput
+    qtyBar.plusBtn = qtyPlusBtn
+    qtyBar.resetBtn = qtyResetBtn
+    qtyBar.hintText = qtyHintText
+    qtyBar:Hide()
 
     -- Scrollable Body Viewport (holds explanation text + shopping list header + shopping rows)
     local scrollFrame = CreateFrame("ScrollFrame", "PF_DetailScrollFrame", detailFrame)
@@ -513,16 +603,22 @@ local function EnsureDetailFrame()
     if recipeBtn.SetPoint then recipeBtn:SetPoint("BOTTOMLEFT", detailFrame, "BOTTOMLEFT", 14, 14) end
     if recipeBtn.SetText then recipeBtn:SetText("Open Recipe") end
     recipeBtn:SetScript("OnClick", function()
-        if currentOpportunity and currentOpportunity.recipe then
-            PF.RecipeScanner.OpenRecipe(currentOpportunity.recipe)
+        if not currentOpportunity then return end
+        local targetRecipe = currentOpportunity.recipe
+            or (currentOpportunity.isRoadmap and currentOpportunity.steps and currentOpportunity.steps[1] and currentOpportunity.steps[1].recipe)
+        if targetRecipe then
+            PF.RecipeScanner.OpenRecipe(targetRecipe)
         end
     end)
     recipeBtn:SetScript("OnEnter", function(self)
-        if not _G.GameTooltip or not currentOpportunity or not currentOpportunity.recipe then return end
-        local prof = currentOpportunity.recipe.profession or "Profession"
+        if not _G.GameTooltip or not currentOpportunity then return end
+        local targetRecipe = currentOpportunity.recipe
+            or (currentOpportunity.isRoadmap and currentOpportunity.steps and currentOpportunity.steps[1] and currentOpportunity.steps[1].recipe)
+        if not targetRecipe then return end
+        local prof = targetRecipe.profession or currentOpportunity.profession or "Profession"
         _G.GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
         _G.GameTooltip:AddLine("Open " .. prof, 0, 1, 0.5)
-        _G.GameTooltip:AddLine(string.format("Click to open your %s crafting window to [%s].", prof, currentOpportunity.recipe.name or currentOpportunity.itemName or "Recipe"), 1, 1, 1, true)
+        _G.GameTooltip:AddLine(string.format("Click to open your %s crafting window to [%s].", prof, targetRecipe.name or currentOpportunity.itemName or "Recipe"), 1, 1, 1, true)
         _G.GameTooltip:Show()
     end)
     recipeBtn:SetScript("OnLeave", function()
@@ -535,9 +631,24 @@ local function EnsureDetailFrame()
     if craftFinalBtn.SetText then craftFinalBtn:SetText("Craft 1x") end
     craftFinalBtn:Hide()
     craftFinalBtn:SetScript("OnClick", function()
-        if currentOpportunity and currentOpportunity.recipe then
-            local batches = math.max(1, currentOpportunity.finalCraftableBatches or 1)
-            PF.RecipeScanner.CraftRecipe(currentOpportunity.recipe, batches)
+        if not currentOpportunity then return end
+        local targetPlay = (currentOpportunity.isRoadmap and currentOpportunity.steps and currentOpportunity.steps[1]) or currentOpportunity
+        if targetPlay and targetPlay.recipe then
+            local batches
+            if currentOpportunity.isLevelingPlay or currentOpportunity.isRoadmap then
+                if currentOpportunity.customCraftsOverride and currentOpportunity.customCraftsOverride > 0 then
+                    batches = currentOpportunity.customCraftsOverride
+                else
+                    local liveSkill = (PF.RecipeScanner.GetProfessionSkill and PF.RecipeScanner.GetProfessionSkill(targetPlay.skillLine or targetPlay.profession))
+                        or targetPlay.liveSkill or targetPlay.startSkill or 1
+                    local remCrafts = (PF.LevelingEngine and PF.LevelingEngine.CalculateExpectedCrafts and PF.LevelingEngine.CalculateExpectedCrafts(targetPlay.recipe, liveSkill, targetPlay.targetSkill))
+                        or targetPlay.expectedCrafts or 1
+                    batches = math.max(1, remCrafts)
+                end
+            else
+                batches = math.max(1, currentOpportunity.finalCraftableBatches or currentOpportunity.quantity or 1)
+            end
+            PF.RecipeScanner.CraftRecipe(targetPlay.recipe, batches)
         end
     end)
     craftFinalBtn:SetScript("OnEnter", function(self)
@@ -601,6 +712,11 @@ local function EnsureDetailFrame()
 
     detailFrame.titleText = titleText
     detailFrame.metricsText = metricsText
+    detailFrame.qtyBar = qtyBar
+    detailFrame.qtyMinusBtn = qtyMinusBtn
+    detailFrame.qtyInput = qtyInput
+    detailFrame.qtyPlusBtn = qtyPlusBtn
+    detailFrame.qtyResetBtn = qtyResetBtn
     detailFrame.scrollFrame = scrollFrame
     detailFrame.scrollChild = scrollChild
     detailFrame.scrollBar = scrollBar
@@ -725,9 +841,11 @@ end
 
 function PF.DetailWindow.ShowOpportunity(opp)
     if not opp then return end
-    if opp.recipe and PF.RecipeScanner and PF.RecipeScanner.NormalizeRecipeProfession then
-        if PF.RecipeScanner.NormalizeRecipeProfession(opp.recipe) and PF.OpportunityEngine and PF.OpportunityEngine.BuildDetailedExplanation then
-            opp.explanation = PF.OpportunityEngine.BuildDetailedExplanation(opp)
+    if not opp.isLevelingPlay and not opp.isReputationPlay and not opp.isSupplyPlay and not opp.isRoadmap then
+        if opp.recipe and PF.RecipeScanner and PF.RecipeScanner.NormalizeRecipeProfession then
+            if PF.RecipeScanner.NormalizeRecipeProfession(opp.recipe) and PF.OpportunityEngine and PF.OpportunityEngine.BuildDetailedExplanation then
+                opp.explanation = PF.OpportunityEngine.BuildDetailedExplanation(opp)
+            end
         end
     end
     currentOpportunity = opp
@@ -740,11 +858,327 @@ function PF.DetailWindow.ShowOpportunity(opp)
     if frame.Raise then frame:Raise() end
     ApplyScrollOffset(0)
 
-    if PF.AHVerifier and PF.AHVerifier.OpenNextNeededItemInDefaultAH then
+    if not opp.isRoadmap and PF.AHVerifier and PF.AHVerifier.OpenNextNeededItemInDefaultAH then
         PF.AHVerifier.OpenNextNeededItemInDefaultAH(opp)
     end
 
     PF.DetailWindow.RefreshIfShown()
+end
+
+function PF.DetailWindow.ShowPlay(play)
+    return PF.DetailWindow.ShowOpportunity(play)
+end
+
+function PF.DetailWindow.ShowRoadmap(roadmap)
+    return PF.DetailWindow.ShowOpportunity(roadmap)
+end
+
+function PF.DetailWindow.SetCustomQuantity(newQty)
+    local opp = currentOpportunity or (Profitable_DB and Profitable_DB.activePlay)
+    if type(opp) ~= "table" then return nil end
+    local qty = math.max(1, math.min(999, math.floor(tonumber(newQty) or 1)))
+    if (opp.isReputationPlay or opp.isSupplyPlay) and PF.ReputationEngine and PF.ReputationEngine.RescalePlayQuantity then
+        PF.ReputationEngine.RescalePlayQuantity(opp, qty)
+    elseif opp.isLevelingPlay and not opp.isRoadmap and PF.LevelingEngine and PF.LevelingEngine.RescalePlayQuantity then
+        PF.LevelingEngine.RescalePlayQuantity(opp, qty)
+    else
+        return opp
+    end
+    PF.DetailWindow.RefreshIfShown()
+    return opp
+end
+
+function PF.DetailWindow.ClearStaleLevelingPlay(newGoal)
+    if not currentOpportunity then return end
+    if not (currentOpportunity.isLevelingPlay or currentOpportunity.isRoadmap or currentOpportunity.playKind == "LEVELING") then
+        return
+    end
+    local trackedGoal = currentOpportunity.goalTargetSkill or currentOpportunity.requestedTargetSkill or currentOpportunity.reachedSkill or currentOpportunity.targetSkill
+    if not newGoal or trackedGoal ~= newGoal then
+        currentOpportunity = nil
+        if detailFrame and detailFrame.Hide then
+            detailFrame:Hide()
+        end
+    end
+end
+
+function PF.DetailWindow.OnSkillUp(profName, newSkill, skillLine, goalReached)
+    if not currentOpportunity then return end
+    if not (currentOpportunity.isLevelingPlay or currentOpportunity.isRoadmap) then return end
+    if currentOpportunity.skillLine == skillLine or currentOpportunity.profession == profName then
+        currentOpportunity.liveSkill = newSkill
+        if goalReached then
+            currentOpportunity.goalReached = true
+        end
+        PF.DetailWindow.RefreshIfShown()
+    end
+end
+
+local function RenderLevelingOrRepHeaderAndExplanation(opp)
+    local fmtColor = PF.Formatter.FormatMoneyColored or PF.Formatter.FormatMoney
+    local fmtNet = PF.Formatter.FormatNetCost or PF.Formatter.FormatMoney
+
+    if opp.isReputationPlay or opp.isSupplyPlay then
+        if PF.LevelingEngine and PF.LevelingEngine.ComputeLiveInventoryState then
+            PF.LevelingEngine.ComputeLiveInventoryState(opp)
+        end
+        if detailFrame.snoozeBtn then detailFrame.snoozeBtn:Hide() end
+
+        local factionName = (opp.faction and opp.faction.name) or opp.providerName or "Reputation Faction"
+        local npcStr = (opp.faction and opp.faction.npc) and string.format("%s (%s)", opp.faction.npc, opp.faction.location or "") or factionName
+
+        if opp.isGoalPlan then
+            if detailFrame.titleText then
+                detailFrame.titleText:SetText(string.format("|cff00ccff%s|r", opp.playTitle or "Reputation Goal Plan"))
+            end
+            if detailFrame.metricsText then
+                detailFrame.metricsText:SetText(string.format(
+                    "|cffffd100Turn-Ins:|r %dx   |cffffd100Total Reward:|r +%d %s\n|cffffd100Est. Total Cost:|r %s   |cffffd100Turn-In:|r %s",
+                    opp.turnInsNeeded or 1,
+                    opp.totalReward or 0,
+                    (opp.rewardKind == "CURRENCY") and (opp.currencyName or "Currency") or "Rep",
+                    fmtColor(opp.totalCost, true),
+                    (opp.faction and opp.faction.npc) or factionName
+                ))
+            end
+            if detailFrame.descText then
+                detailFrame.descText:SetText(string.format(
+                    "Goal Plan for |cff00ccff%s|r.\nComplete |cff00ff88%dx|r of %s to earn +%d %s.\nTurn in to: |cffffd100%s|r",
+                    factionName,
+                    opp.turnInsNeeded or 1,
+                    opp.outputLink or opp.recipeName or "Turn-In",
+                    opp.totalReward or 0,
+                    (opp.rewardKind == "CURRENCY") and (opp.currencyName or "Currency") or "Reputation",
+                    npcStr
+                ))
+            end
+        elseif opp.supplyKind == "CRATE" then
+            local turnIns = opp.turnInsNeeded or 1
+            local qtyPrefix = (turnIns > 1) and string.format("%dx ", turnIns) or ""
+            if detailFrame.titleText then
+                detailFrame.titleText:SetText(string.format(
+                    "%s%s  |cff00ff88+%d %s|r  |cffaaaaaa(%s)|r",
+                    qtyPrefix,
+                    opp.outputLink or opp.crateName or "Waylaid Crate",
+                    opp.favorReward or 0,
+                    opp.currencyName or "Favor",
+                    opp.tier or "Crate"
+                ))
+            end
+            if detailFrame.metricsText then
+                local fillQty = (opp.bestFill and (opp.bestFill.scaledQuantity or ((opp.bestFill.quantity or 1) * turnIns))) or turnIns
+                local fillLabel = opp.bestFill and string.format("%dx %s", fillQty, opp.bestFill.name or "Fill") or "Fill"
+                detailFrame.metricsText:SetText(string.format(
+                    "|cffffd100Crate:|r %s   |cffffd100%s:|r %s   |cffffd100Total:|r %s\n|cff00ff88Efficiency:|r %s/Favor (%.1f Favor/g)   |cffaaaaaaTurn-in: %s|r",
+                    fmtColor(opp.crateCost, true),
+                    fillLabel,
+                    fmtColor(opp.fillCost, true),
+                    fmtColor(opp.totalCost, true),
+                    fmtColor(opp.costPerFavorRounded or opp.costPerFavor, true),
+                    opp.favorPerGold or 0,
+                    (opp.faction and opp.faction.npc) or factionName
+                ))
+            end
+            if detailFrame.descText then
+                local lines = {
+                    string.format("Turn in to |cffffd100%s|r for |cff00ff88+%d %s|r (plus %s silver payout).", npcStr, opp.favorReward or 0, opp.currencyName or "Merchant's Favor", fmtColor((opp.silverPayout or 0) * turnIns, true)),
+                }
+                if type(opp.allFillOptions) == "table" and #opp.allFillOptions > 1 then
+                    local alts = {}
+                    for idx = 2, math.min(4, #opp.allFillOptions) do
+                        local alt = opp.allFillOptions[idx]
+                        table.insert(alts, string.format("%dx %s (%s)", alt.quantity or 1, alt.name or "?", fmtColor(alt.totalCost, true)))
+                    end
+                    table.insert(lines, "|cffaaaaaaOther priced fills (per crate):|r " .. table.concat(alts, ", "))
+                end
+                detailFrame.descText:SetText(table.concat(lines, "\n"))
+            end
+        elseif opp.supplyKind == "WRIT" then
+            local turnIns = opp.turnInsNeeded or 1
+            local qtyPrefix = (turnIns > 1) and string.format("%dx ", turnIns) or ""
+            local methodLabel = (opp.acquireMethod == "CRAFT") and "Craft" or "Buy"
+            local skillNote = opp.givesSkillUp and " |cff00ff00[+Skill]|r" or ""
+            if detailFrame.titleText then
+                detailFrame.titleText:SetText(string.format(
+                    "%s%s  |cff00ccff+%d Rep|r%s  |cffaaaaaa(%s)|r",
+                    qtyPrefix,
+                    opp.outputLink or opp.writName or "Craftsman's Writ",
+                    opp.repReward or 0,
+                    skillNote,
+                    opp.tier or "Writ"
+                ))
+            end
+            if detailFrame.metricsText then
+                detailFrame.metricsText:SetText(string.format(
+                    "|cffffd100Writ:|r %s   |cffffd100%s Item:|r %s   |cffffd100Total:|r %s\n|cff00ccffEfficiency:|r %s/Rep (%.1f Rep/g)   |cffaaaaaaTurn-in: %s|r",
+                    fmtColor(opp.writCost, true),
+                    methodLabel,
+                    fmtColor(opp.itemCost, true),
+                    fmtColor(opp.totalCost, true),
+                    fmtColor(opp.costPerRepRounded or opp.costPerRep, true),
+                    opp.repPerGold or 0,
+                    (opp.faction and opp.faction.npc) or factionName
+                ))
+            end
+            if detailFrame.descText then
+                local lines = {
+                    string.format("Deliver %dx |cffffd100%s|r with this writ to |cffffd100%s|r for |cff00ccff+%d %s Rep|r.", opp.quantity or 1, opp.targetItemName or "Item", npcStr, opp.repReward or 0, factionName),
+                }
+                if opp.acquireMethod == "CRAFT" and opp.ahItemCost and opp.craftItemCost then
+                    table.insert(lines, string.format("|cff00ff88Craft Savings:|r Crafting costs %s vs %s on AH (saves %s)%s.",
+                        fmtColor(opp.craftItemCost, true), fmtColor(opp.ahItemCost, true), fmtColor(opp.ahItemCost - opp.craftItemCost, true),
+                        opp.givesSkillUp and " + grants profession skill-up!" or ""
+                    ))
+                end
+                detailFrame.descText:SetText(table.concat(lines, "\n"))
+            end
+        else
+            -- Generic registered provider turn-in
+            if detailFrame.titleText then
+                detailFrame.titleText:SetText(string.format(
+                    "%s  |cff00ccff+%d %s|r",
+                    opp.outputLink or opp.playTitle or "Turn-In",
+                    opp.rewardAmount or 0,
+                    (opp.rewardKind == "CURRENCY") and (opp.currencyName or "Currency") or "Rep"
+                ))
+            end
+            if detailFrame.metricsText then
+                detailFrame.metricsText:SetText(string.format(
+                    "|cffffd100Total Cost:|r %s   |cffffd100Efficiency:|r %s/unit (%.1f/g)\n|cffffd100Provider:|r %s   |cffaaaaaaTurn-in: %s|r",
+                    fmtColor(opp.totalCost, true),
+                    fmtColor(opp.costPerUnitRounded or opp.costPerUnit, true),
+                    opp.rewardPerGold or 0,
+                    factionName,
+                    npcStr
+                ))
+            end
+            if detailFrame.descText then
+                detailFrame.descText:SetText(string.format("Turn in to |cffffd100%s|r (%s).", npcStr, opp.subtitle or "Standard Turn-In"))
+            end
+        end
+        return true
+    end
+
+    if opp.isLevelingPlay or opp.isRoadmap then
+        if PF.LevelingEngine and PF.LevelingEngine.ComputeLiveInventoryState then
+            PF.LevelingEngine.ComputeLiveInventoryState(opp)
+        end
+        if detailFrame.snoozeBtn then
+            if opp.isRoadmap then detailFrame.snoozeBtn:Hide() else detailFrame.snoozeBtn:Show() end
+        end
+
+        local apiSkill = PF.RecipeScanner and PF.RecipeScanner.GetProfessionSkill and PF.RecipeScanner.GetProfessionSkill(opp.skillLine or opp.profession)
+        local liveSkill = math.max(tonumber(apiSkill) or 0, tonumber(opp.liveSkill) or tonumber(opp.startSkill) or 1)
+        opp.liveSkill = liveSkill
+
+        if opp.isRoadmap then
+            if detailFrame.titleText then
+                detailFrame.titleText:SetText(string.format(
+                    "|cff00ccff%s Roadmap:|r Skill %d -> %d (%d steps)",
+                    opp.profession or "Profession",
+                    opp.startSkill or 1,
+                    opp.reachedSkill or 1,
+                    #(opp.steps or {})
+                ))
+            end
+            if detailFrame.metricsText then
+                detailFrame.metricsText:SetText(string.format(
+                    "|cffffd100Gross Mats:|r %s   |cffffd100Recovery:|r %s\n|cffffd100Net Cost:|r %s   |cffffd100Avg:|r %s/pt   |cffaaaaaaLive Skill: %d/%d|r",
+                    fmtColor(opp.totalGrossCost, true),
+                    fmtColor(opp.totalRecovery, true),
+                    fmtNet(opp.totalNetCost, true),
+                    fmtNet(math.floor((opp.avgCPSP or 0) + 0.5), true),
+                    liveSkill,
+                    opp.reachedSkill or 1
+                ))
+            end
+            if detailFrame.descText then
+                local lines = {}
+                for _, step in ipairs(opp.steps or {}) do
+                    local badge = PF.Formatter.FormatDifficultyBadge(step.startDifficulty, step.endDifficulty)
+                    local tr = step.needsTrainer and " |cffffcc00[Trainer]|r" or ""
+                    table.insert(lines, string.format(
+                        "|cff00ccffStep %d:|r %s%s %s — Craft %dx (%d->%d) | Net: %s",
+                        step.stepNumber or 1,
+                        step.outputLink or step.recipeName or "Recipe",
+                        tr,
+                        badge,
+                        step.expectedCrafts or 0,
+                        step.startSkill or 0,
+                        step.targetSkill or 0,
+                        fmtNet(step.netCost, true)
+                    ))
+                end
+                if opp.budgetExhausted then
+                    table.insert(lines, "|cffffaa00Budget Cap Reached:|r Stopped roadmap early to stay within your gold budget.")
+                end
+                detailFrame.descText:SetText(table.concat(lines, "\n"))
+            end
+        else
+            local badge = PF.Formatter.FormatDifficultyBadge(opp.startDifficulty, opp.endDifficulty)
+            local verTag = opp.verified and "|cff00ff00[Verified]|r" or "|cffffcc00[Cached]|r"
+            if detailFrame.titleText then
+                detailFrame.titleText:SetText(string.format(
+                    "%s  %dx (%d->%d) %s %s",
+                    opp.outputLink or opp.recipeName or "Recipe",
+                    opp.expectedCrafts or 0,
+                    opp.startSkill or 1,
+                    opp.targetSkill or 1,
+                    badge,
+                    verTag
+                ))
+            end
+            if detailFrame.metricsText then
+                detailFrame.metricsText:SetText(string.format(
+                    "|cffffd100Gross:|r %s   |cffffd100Recovery (%s):|r %s   |cffffd100Net:|r %s\n|cffffd100Cost/Pt:|r %s/pt   |cff00ccffLive Skill:|r %d / %d",
+                    fmtColor(opp.grossMatCost, true),
+                    opp.recoveryMode or "VENDOR",
+                    fmtColor(opp.totalRecovery, true),
+                    fmtNet(opp.netCost, true),
+                    fmtNet(opp.cpspRounded or opp.cpsp, true),
+                    liveSkill,
+                    opp.targetSkill or liveSkill
+                ))
+            end
+            if detailFrame.descText then
+                local lines = {}
+                local targetSkill = opp.targetSkill or liveSkill
+                local goalReached = (liveSkill >= targetSkill and targetSkill > (opp.startSkill or 1)) or (opp.goalReached == true)
+                if goalReached then
+                    table.insert(lines, string.format("|cff00ff88Goal Reached (Skill %d)!|r Stop crafting to save remaining materials.", liveSkill))
+                end
+                if opp.circuitBreakerNotice then
+                    table.insert(lines, "|cffff6644AH Spike Alert:|r " .. opp.circuitBreakerNotice)
+                end
+                if opp.handoff then
+                    table.insert(lines, string.format(
+                        "|cffffcc00Stop at Skill %d!|r Visit %s for |cff00ccff[%s]|r (cheaper than continuing).",
+                        opp.handoff.atSkill,
+                        opp.handoff.source or "Trainer",
+                        opp.handoff.nextRecipeName or "Next Recipe"
+                    ))
+                end
+                if opp.budgetCapped then
+                    table.insert(lines, "|cffffaa00Budget Cap Active:|r Capped craft count to stay strictly within your gold budget.")
+                end
+                if #lines == 0 then
+                    table.insert(lines, string.format(
+                        "Level |cff00ccff%s|r from %d to %d (+%d pts) in ~%d crafts (%s).",
+                        opp.profession or "Profession",
+                        opp.startSkill or 1,
+                        opp.targetSkill or 1,
+                        opp.pointsGained or 0,
+                        opp.expectedCrafts or 0,
+                        (opp.netCost and opp.netCost <= 0) and "|cff00ff00Profitable / Break-Even!|r" or "Lowest net cost per point"
+                    ))
+                end
+                detailFrame.descText:SetText(table.concat(lines, "\n"))
+            end
+        end
+        return true
+    end
+
+    return false
 end
 
 function PF.DetailWindow.RefreshIfShown()
@@ -754,55 +1188,109 @@ function PF.DetailWindow.RefreshIfShown()
     local opp = currentOpportunity or (Profitable_DB and Profitable_DB.activePlay)
     if not opp then return end
 
-    if opp.recipe and PF.RecipeScanner and PF.RecipeScanner.NormalizeRecipeProfession then
-        if PF.RecipeScanner.NormalizeRecipeProfession(opp.recipe) and PF.OpportunityEngine and PF.OpportunityEngine.BuildDetailedExplanation then
-            opp.explanation = PF.OpportunityEngine.BuildDetailedExplanation(opp)
-        end
-    end
-
-    if PF.OpportunityEngine and PF.OpportunityEngine.ComputeLiveInventoryState then
-        PF.OpportunityEngine.ComputeLiveInventoryState(opp)
-    end
-
-    local verBadge
-    if opp._liveUnprofitable then
-        verBadge = "|cffff4444[No Longer Profitable]|r"
-    elseif opp.verified then
-        verBadge = "|cff00ff00[Verified AH]|r"
-    else
-        verBadge = "|cffffcc00[Cached Scan]|r"
-    end
-    if detailFrame.titleText then
-        detailFrame.titleText:SetText(string.format("%s %s (x%d) %s", opp.actionLabel, opp.itemLink, opp.quantity, verBadge))
-    end
-
-    if detailFrame.metricsText then
-        local costStr = PF.Formatter.FormatMoney(opp.totalCost)
-        local revStr = PF.Formatter.FormatMoney(opp.totalNetRevenue)
-        local cutPct = math.floor(((opp.ahCutRate or 0.05) * 100) + 0.5)
-        local cutStr = (opp.totalAHCut and opp.totalAHCut > 0)
-            and string.format("%s (%d%%)", PF.Formatter.FormatMoney(opp.totalAHCut), cutPct)
-            or "0c (Vendor)"
-        local depStr = (opp.totalDepositRisk and opp.totalDepositRisk > 0)
-            and string.format("   |cffffd100Est. Deposit:|r %s", PF.Formatter.FormatMoney(opp.totalDepositRisk))
-            or ""
-        local profStr = PF.Formatter.FormatMoney(opp.totalProfit)
-        if opp._liveUnprofitable then
-            detailFrame.metricsText:SetText(string.format(
-                "|cffffd100Est. Cost:|r %s   |cffffd100Net Rev:|r %s   |cffffd100AH Cut:|r %s%s\n|cffff4444Live AH prices changed — this play is no longer profitable!|r",
-                costStr, revStr, cutStr, depStr
-            ))
+    -- Show/hide the interactive Craft/Turn-In Quantity Adjuster bar
+    local showQtyBar = ((opp.isLevelingPlay and not opp.isRoadmap) or opp.isReputationPlay or opp.isSupplyPlay) == true
+    if detailFrame.qtyBar then
+        if showQtyBar then
+            detailFrame.qtyBar:Show()
+            local isRep = (opp.isReputationPlay or opp.isSupplyPlay) == true
+            local curQty = isRep and (opp.turnInsNeeded or 1) or (opp.expectedCrafts or 1)
+            local defQty = isRep and (opp.defaultTurnIns or 1) or (opp.defaultExpectedCrafts or opp.expectedCrafts or 1)
+            if detailFrame.qtyBar.label then
+                detailFrame.qtyBar.label:SetText(isRep and "Turn-Ins:" or "Crafts:")
+            end
+            if detailFrame.qtyInput and not (detailFrame.qtyInput.HasFocus and detailFrame.qtyInput:HasFocus()) then
+                detailFrame.qtyInput:SetText(tostring(curQty))
+            end
+            if detailFrame.qtyBar.hintText then
+                if isRep then
+                    local rewardLbl = (opp.rewardKind == "CURRENCY" or opp.supplyKind == "CRATE")
+                        and (opp.currencyName or "Favor")
+                        or "Rep"
+                    local totalR = opp.totalReward or opp.rewardAmount or opp.favorReward or opp.repReward or 0
+                    detailFrame.qtyBar.hintText:SetText(string.format("|cff00ff88+%d %s|r |cffaaaaaa(Shift +/-5)|r", totalR, rewardLbl))
+                else
+                    detailFrame.qtyBar.hintText:SetText(string.format("|cffaaaaaaRec: %dx (Shift +/-5)|r", defQty))
+                end
+            end
+            if detailFrame.scrollFrame and detailFrame.scrollFrame.ClearAllPoints and detailFrame.scrollFrame.SetPoint then
+                detailFrame.scrollFrame:ClearAllPoints()
+                detailFrame.scrollFrame:SetPoint("TOPLEFT", detailFrame, "TOPLEFT", 14, -134)
+                if detailFrame.scrollFrame.SetSize then detailFrame.scrollFrame:SetSize(440, SCROLL_VIEWPORT_HEIGHT - 28) end
+            end
+            if detailFrame.scrollBar and detailFrame.scrollBar.SetSize then
+                detailFrame.scrollBar:SetSize(10, SCROLL_VIEWPORT_HEIGHT - 28)
+            end
         else
-            detailFrame.metricsText:SetText(string.format(
-                "|cffffd100Cost:|r %s   |cffffd100Net Rev:|r %s   |cffffd100AH Cut:|r %s%s\n|cff00ff00Total Profit:|r |cff00ff00%s|r (%d%% ROI)",
-                costStr, revStr, cutStr, depStr, profStr, opp.roiPercent or 0
-            ))
+            detailFrame.qtyBar:Hide()
+            if detailFrame.scrollFrame and detailFrame.scrollFrame.ClearAllPoints and detailFrame.scrollFrame.SetPoint then
+                detailFrame.scrollFrame:ClearAllPoints()
+                detailFrame.scrollFrame:SetPoint("TOPLEFT", detailFrame, "TOPLEFT", 14, -106)
+                if detailFrame.scrollFrame.SetSize then detailFrame.scrollFrame:SetSize(440, SCROLL_VIEWPORT_HEIGHT) end
+            end
+            if detailFrame.scrollBar and detailFrame.scrollBar.SetSize then
+                detailFrame.scrollBar:SetSize(10, SCROLL_VIEWPORT_HEIGHT)
+            end
         end
     end
 
-    if detailFrame.descText then
-        local explanation = opp.explanation or PF.OpportunityEngine.BuildDetailedExplanation(opp)
-        detailFrame.descText:SetText(explanation)
+    local handledSpecialMode = RenderLevelingOrRepHeaderAndExplanation(opp)
+    if not handledSpecialMode then
+        if detailFrame.snoozeBtn then detailFrame.snoozeBtn:Show() end
+        if opp.recipe and PF.RecipeScanner and PF.RecipeScanner.NormalizeRecipeProfession then
+            if PF.RecipeScanner.NormalizeRecipeProfession(opp.recipe) and PF.OpportunityEngine and PF.OpportunityEngine.BuildDetailedExplanation then
+                opp.explanation = PF.OpportunityEngine.BuildDetailedExplanation(opp)
+            end
+        end
+
+        if PF.OpportunityEngine and PF.OpportunityEngine.ComputeLiveInventoryState then
+            PF.OpportunityEngine.ComputeLiveInventoryState(opp)
+        end
+
+        local verBadge
+        if opp._liveUnprofitable then
+            verBadge = "|cffff4444[No Longer Profitable]|r"
+        elseif opp.verified then
+            verBadge = "|cff00ff00[Verified AH]|r"
+        else
+            verBadge = "|cffffcc00[Cached Scan]|r"
+        end
+        local skillBadge = ""
+        if opp.givesSkillUp and opp.skillUpDifficulty and PF.Formatter and PF.Formatter.GetDifficultyColor then
+            skillBadge = string.format(" %s[+Skill]|r", PF.Formatter.GetDifficultyColor(opp.skillUpDifficulty))
+        end
+        if detailFrame.titleText then
+            detailFrame.titleText:SetText(string.format("%s %s (x%d) %s%s", opp.actionLabel, opp.itemLink, opp.quantity, verBadge, skillBadge))
+        end
+
+        if detailFrame.metricsText then
+            local costStr = PF.Formatter.FormatMoney(opp.totalCost)
+            local revStr = PF.Formatter.FormatMoney(opp.totalNetRevenue)
+            local cutPct = math.floor(((opp.ahCutRate or 0.05) * 100) + 0.5)
+            local cutStr = (opp.totalAHCut and opp.totalAHCut > 0)
+                and string.format("%s (%d%%)", PF.Formatter.FormatMoney(opp.totalAHCut), cutPct)
+                or "0c (Vendor)"
+            local depStr = (opp.totalDepositRisk and opp.totalDepositRisk > 0)
+                and string.format("   |cffffd100Est. Deposit:|r %s", PF.Formatter.FormatMoney(opp.totalDepositRisk))
+                or ""
+            local profStr = PF.Formatter.FormatMoney(opp.totalProfit)
+            if opp._liveUnprofitable then
+                detailFrame.metricsText:SetText(string.format(
+                    "|cffffd100Est. Cost:|r %s   |cffffd100Net Rev:|r %s   |cffffd100AH Cut:|r %s%s\n|cffff4444Live AH prices changed — this play is no longer profitable!|r",
+                    costStr, revStr, cutStr, depStr
+                ))
+            else
+                detailFrame.metricsText:SetText(string.format(
+                    "|cffffd100Cost:|r %s   |cffffd100Net Rev:|r %s   |cffffd100AH Cut:|r %s%s\n|cff00ff00Total Profit:|r |cff00ff00%s|r (%d%% ROI)",
+                    costStr, revStr, cutStr, depStr, profStr, opp.roiPercent or 0
+                ))
+            end
+        end
+
+        if detailFrame.descText then
+            local explanation = opp.explanation or PF.OpportunityEngine.BuildDetailedExplanation(opp)
+            detailFrame.descText:SetText(explanation)
+        end
     end
 
     -- Build interleaved display rows: each raw shopping item followed immediately
@@ -1093,13 +1581,37 @@ function PF.DetailWindow.RefreshIfShown()
         end
     end
 
+    local activeRecipe = opp.recipe or (opp.isRoadmap and opp.steps and opp.steps[1] and opp.steps[1].recipe)
     local finalBatches = opp.finalCraftableBatches or 0
-    local showFinalCraft = (opp.recipe ~= nil and finalBatches > 0)
+    local showFinalCraft = false
+    local craftBtnText = nil
+    if activeRecipe and (opp.isLevelingPlay or opp.isRoadmap) then
+        local targetPlay = (opp.isRoadmap and opp.steps and opp.steps[1]) or opp
+        local liveSkill = opp.liveSkill or targetPlay.startSkill or 1
+        local targetSkill = opp.isRoadmap and opp.reachedSkill or opp.targetSkill or liveSkill
+        local goalReached = (not opp.customCraftsOverride) and ((liveSkill >= targetSkill and targetSkill > (opp.startSkill or 1)) or (opp.goalReached == true))
+        showFinalCraft = true
+        if goalReached then
+            craftBtnText = "Goal Reached!"
+        elseif opp.customCraftsOverride and opp.customCraftsOverride > 0 then
+            craftBtnText = string.format("Craft %dx", opp.customCraftsOverride)
+        else
+            local remCrafts = (PF.LevelingEngine and PF.LevelingEngine.CalculateExpectedCrafts and PF.LevelingEngine.CalculateExpectedCrafts(activeRecipe, liveSkill, targetPlay.targetSkill))
+                or targetPlay.expectedCrafts or 1
+            craftBtnText = string.format("Craft %dx", math.max(1, remCrafts))
+        end
+    elseif opp.recipe ~= nil and finalBatches > 0 then
+        showFinalCraft = true
+        craftBtnText = string.format("Craft %dx", finalBatches)
+    elseif opp.isReputationPlay and opp.recipe ~= nil then
+        showFinalCraft = true
+        craftBtnText = string.format("Craft %dx", math.max(1, opp.quantity or 1))
+    end
 
     if detailFrame.recipeBtn then
-        if opp.recipe then
+        if activeRecipe then
             detailFrame.recipeBtn:Show()
-            detailFrame.recipeBtn:SetText(string.format("Open %s", opp.recipe.profession or "Recipe"))
+            detailFrame.recipeBtn:SetText(string.format("Open %s", activeRecipe.profession or opp.profession or "Recipe"))
             if detailFrame.recipeBtn.SetSize then
                 detailFrame.recipeBtn:SetSize(showFinalCraft and 116 or 145, 24)
             end
@@ -1111,7 +1623,7 @@ function PF.DetailWindow.RefreshIfShown()
     if detailFrame.craftFinalBtn then
         if showFinalCraft then
             detailFrame.craftFinalBtn:Show()
-            detailFrame.craftFinalBtn:SetText(string.format("Craft %dx", finalBatches))
+            detailFrame.craftFinalBtn:SetText(craftBtnText or "Craft 1x")
             if detailFrame.craftFinalBtn.ClearAllPoints and detailFrame.craftFinalBtn.SetPoint and detailFrame.recipeBtn then
                 detailFrame.craftFinalBtn:ClearAllPoints()
                 detailFrame.craftFinalBtn:SetPoint("LEFT", detailFrame.recipeBtn, "RIGHT", 6, 0)

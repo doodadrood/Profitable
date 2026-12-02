@@ -11,6 +11,42 @@ function PF_API.FindTopOpportunities(budgetOverride, customOrderBooks, limitOver
     return PF.OpportunityEngine.FindTopOpportunities(budgetOverride, customOrderBooks, limitOverride)
 end
 
+function PF_API.FindTopLevelingPlays(professionOrLine, currentSkill, targetSkill, options)
+    return PF.LevelingEngine and PF.LevelingEngine.FindTopPlays(professionOrLine, currentSkill, targetSkill, options)
+end
+
+function PF_API.PlanMilestonePath(professionOrLine, startSkill, targetSkill, options)
+    return PF.LevelingEngine and PF.LevelingEngine.PlanMilestonePath(professionOrLine, startSkill, targetSkill, options)
+end
+
+function PF_API.FindTopReputationPlays(providerId, options)
+    return PF.ReputationEngine and PF.ReputationEngine.FindTopPlaysForProvider(providerId, options)
+end
+
+function PF_API.FindTopSupplyPlays(options)
+    return PF.ReputationEngine and PF.ReputationEngine.FindTopSupplyPlays(options)
+end
+
+function PF_API.FindTopWaylaidCrates(options)
+    return PF.ReputationEngine and PF.ReputationEngine.FindTopWaylaidCrates(options)
+end
+
+function PF_API.FindTopCraftsmanWrits(options)
+    return PF.ReputationEngine and PF.ReputationEngine.FindTopCraftsmanWrits(options)
+end
+
+function PF_API.PlanReputationGoal(providerId, goalKind, targetAmount, options)
+    return PF.ReputationEngine and PF.ReputationEngine.PlanGoal(providerId, goalKind, targetAmount, options)
+end
+
+function PF_API.RegisterReputationProvider(providerDef)
+    return PF.ReputationDatabase and PF.ReputationDatabase.RegisterProvider(providerDef)
+end
+
+function PF_API.SetTab(tabName)
+    return PF.SideWindow and PF.SideWindow.SetTab(tabName)
+end
+
 function PF_API.RunSearch()
     return PF.SideWindow.RunSearch()
 end
@@ -190,23 +226,150 @@ local function RegisterSlashCommands()
             elseif PF.SideWindow and PF.SideWindow.SetCustomBudget then
                 PF.SideWindow.SetCustomBudget(arg)
             end
+        elseif cmd == "profit" then
+            PF.SideWindow.SetTab("PROFIT")
+            if PF.SideWindow.frame and PF.SideWindow.frame.Show then PF.SideWindow.frame:Show() end
+        elseif cmd == "level" or cmd == "leveling" or cmd == "prof" or cmd == "profession" then
+            if arg and arg ~= "" then
+                local skillLine = PF.RecipeDatabase.ResolveSkillLineId(arg)
+                if skillLine then
+                    Profitable_DB.settings.levelingSelectedProfession = skillLine
+                    if PF.SyncActivePlayWithGoal then PF.SyncActivePlayWithGoal() end
+                    print(string.format("|cff00ccff[Profitable]|r Selected leveling profession: %s.", PF.RecipeDatabase.GetProfessionName(skillLine)))
+                else
+                    print("|cffff5555[Profitable]|r Unknown profession. Try: blacksmithing, tailoring, leatherworking, alchemy, engineering, cooking, enchanting, first aid.")
+                    return
+                end
+            end
+            PF.SideWindow.SetTab("LEVELING")
+            local plays = PF.SideWindow.RunLevelingSearch()
+            if #(plays or {}) > 0 then
+                print(string.format("|cff00ccff[Profitable]|r Top %d cheapest leveling plays:", #(plays or {})))
+                for i, p in ipairs(plays or {}) do
+                    print("  " .. (p.summaryLine or PF.LevelingEngine.FormatPlaySummary(i, p)))
+                end
+            end
+        elseif cmd == "roadmap" or cmd == "plan" then
+            PF.SideWindow.SetTab("LEVELING")
+            local customGoal = tonumber(arg)
+            local roadmap = PF.SideWindow.PlanRoadmap(customGoal)
+            if roadmap then
+                print(string.format(
+                    "|cff00ccff[Profitable]|r %s Roadmap (%d -> %d): %d steps, Est. Net Cost: %s",
+                    roadmap.profession, roadmap.startSkill, roadmap.reachedSkill, #(roadmap.steps or {}),
+                    PF.Formatter.FormatNetCost(roadmap.totalNetCost)
+                ))
+            end
+        elseif cmd == "target" then
+            if arg == "+5" or arg == "plus5" then
+                Profitable_DB.settings.levelingTargetMode = "PLUS5"
+                Profitable_DB.settings.levelingTargetSkillRank = 0
+                if PF.SyncActivePlayWithGoal then PF.SyncActivePlayWithGoal() end
+                print("|cff00ccff[Profitable]|r Leveling target set to +5 skill points.")
+                PF.SideWindow.RunLevelingSearch()
+            elseif arg == "+10" or arg == "plus10" then
+                Profitable_DB.settings.levelingTargetMode = "PLUS10"
+                Profitable_DB.settings.levelingTargetSkillRank = 0
+                if PF.SyncActivePlayWithGoal then PF.SyncActivePlayWithGoal() end
+                print("|cff00ccff[Profitable]|r Leveling target set to +10 skill points.")
+                PF.SideWindow.RunLevelingSearch()
+            elseif arg == "milestone" or arg == "next" then
+                Profitable_DB.settings.levelingTargetMode = "MILESTONE"
+                Profitable_DB.settings.levelingTargetSkillRank = 0
+                if PF.SyncActivePlayWithGoal then PF.SyncActivePlayWithGoal() end
+                print("|cff00ccff[Profitable]|r Leveling target set to Next Milestone (75/150/225/300).")
+                PF.SideWindow.RunLevelingSearch()
+            elseif tonumber(arg) then
+                local n = math.max(2, math.min(300, math.floor(tonumber(arg))))
+                Profitable_DB.settings.levelingTargetMode = "CUSTOM"
+                Profitable_DB.settings.levelingCustomTargetSkill = n
+                Profitable_DB.settings.levelingTargetSkillRank = n
+                if PF.SyncActivePlayWithGoal then PF.SyncActivePlayWithGoal(n) end
+                print(string.format("|cff00ccff[Profitable]|r Leveling target skill set to %d.", n))
+                PF.SideWindow.RunLevelingSearch()
+            else
+                print("|cffffcc00[Profitable]|r Usage: /pf target <+5|+10|milestone|NUMBER>")
+            end
+        elseif cmd == "recovery" then
+            local m = (arg or ""):upper()
+            if m == "VENDOR" or m == "AH" or m == "DE" or m == "NONE" then
+                Profitable_DB.settings.levelingRecoveryMode = m
+                print(string.format("|cff00ccff[Profitable]|r Leveling recovery mode set to %s.", m))
+                PF.SideWindow.RunLevelingSearch()
+            else
+                print("|cffffcc00[Profitable]|r Usage: /pf recovery <vendor|ah|de|none>")
+            end
+        elseif cmd == "profonly" or cmd == "profitableonly" then
+            Profitable_DB.settings.levelingProfitableOnly = not (Profitable_DB.settings.levelingProfitableOnly == true)
+            print(string.format("|cff00ccff[Profitable]|r Leveling Tab 'Profitable Only': %s", Profitable_DB.settings.levelingProfitableOnly and "ON" or "OFF"))
+            PF.SideWindow.RunLevelingSearch()
+        elseif cmd == "skillups" then
+            Profitable_DB.settings.profitSkillUpsOnly = not (Profitable_DB.settings.profitSkillUpsOnly == true)
+            if PF.SideWindow and PF.SideWindow.ApplyFilterChange then PF.SideWindow.ApplyFilterChange() end
+            print(string.format("|cff00ff88[Profitable]|r Profit Tab 'Skill-Ups Only': %s", Profitable_DB.settings.profitSkillUpsOnly and "ON" or "OFF"))
+        elseif cmd == "rep" or cmd == "reputation" or cmd == "currency" or cmd == "supply" or cmd == "crates" or cmd == "writs" or cmd == "faction" then
+            local result = PF.SideWindow.RunReputationSearch()
+            local factionName = (result and result.providerName) or "Reputation & Currency"
+            print(string.format("|cffffd100[Profitable]|r %s — Best Plays:", factionName))
+            local crates = (result and (result.currencyPlays or result.crates)) or {}
+            if #crates > 0 then
+                print("  |cff00ff88" .. ((result and result.currencySectionTitle) or "Top Currency Plays") .. ":|r")
+                for i, p in ipairs(crates) do
+                    print("    " .. PF.ReputationEngine.FormatCrateSummary(i, p))
+                end
+            else
+                print("  |cffaaaaaaNo priced currency plays found in AH scan.|r")
+            end
+            local writs = (result and (result.repPlays or result.writs)) or {}
+            if #writs > 0 then
+                print("  |cff00ccff" .. ((result and result.repSectionTitle) or "Top Reputation Plays") .. ":|r")
+                for i, p in ipairs(writs) do
+                    print("    " .. PF.ReputationEngine.FormatWritSummary(i, p))
+                end
+            else
+                print("  |cffaaaaaaNo priced reputation plays found in AH scan.|r")
+            end
+        elseif cmd == "debug" then
+            if PF.RecipeScanner and PF.RecipeScanner.DebugDump then
+                PF.RecipeScanner.DebugDump()
+            end
         else
             print("|cff00ff88Profitable Commands:|r")
-            print("  /pf             - Toggle the Profitable AH side window")
-            print("  /pf run         - Calculate and verify the Top 5 profitable plays")
-            print("  /pf scan        - Start an AH price scan (when at the AH) or calculate plays")
-            print("  /pf detail N    - Open the breakdown & shopping tracker for play #1-#5")
-            print("  /pf options     - Open the Profitable Filter & Play Options window")
-            print("  /pf source X    - Set price source: auto (freshest), pcf, or auctionator")
-            print("  /pf autoopen    - Toggle auto-opening Profitable when visiting the AH")
-            print("  /pf minimap     - Show or hide the Minimap button")
-            print("  /pf hidden      - View & restore snoozed/hidden plays (or '/pf unhide all')")
-            print("  /pf autosnooze  - Toggle 12h auto-snooze after crafting a recommended play")
-            print("  /pf budget X    - Set max spending budget (e.g. '/pf budget 10g' or '/pf budget auto')")
-            print("  /pf buyout      - Toggle Buyout-Only mode (excludes bid-only auctions; Default: ON)")
-            print("  /pf de          - Toggle Disenchant plays on or off (Default: ON)")
-            print("  /pf alts        - Toggle using known recipes across all alts vs current character")
-            print("  /pf welcome     - Re-open the Getting Started / AH Scan guide popup")
+            print("  /pf                 - Toggle the Profitable 3-tab AH side window")
+            print("  /pf profit          - Switch to the Profit Plays tab")
+            print("  /pf level [prof]    - Switch to Leveling tab & find cheapest skill-up plays")
+            print("  /pf rep             - Switch to Rep / Currency tab (Waylaid Crates & Craftsman's Writs)")
+            print("  /pf roadmap [rank]  - Plan a multi-step profession leveling roadmap (e.g. 1->75)")
+            print("  /pf target X        - Set leveling goal (+5, +10, milestone, or skill rank)")
+            print("  /pf recovery X      - Set leveling recovery strategy (vendor, ah, de, none)")
+            print("  /pf profitableonly  - Toggle Leveling tab 'Profitable Only' (earns gold while leveling)")
+            print("  /pf skillups        - Toggle Profit tab 'Skill-Ups Only' filter")
+            print("  /pf run             - Calculate and verify the Top 5 profitable plays")
+            print("  /pf scan            - Start an AH price scan (when at the AH) or calculate plays")
+            print("  /pf detail N        - Open the breakdown & shopping tracker for play #1-#5")
+            print("  /pf options         - Open Filter, Price Source, Budget & Snoozed Plays options")
+            print("  /pf budget X        - Set max spending budget (e.g. '/pf budget 10g' or '/pf budget auto')")
+            print("  /pf hidden          - View & restore snoozed/hidden plays (or '/pf unhide all')")
+        end
+    end
+
+    -- Convenience /ll alias when standalone LevelingLad is not installed
+    if not _G.LL_INITIALIZED and not SlashCmdList["LEVELINGLAD"] then
+        SLASH_PROFITABLE_LL1 = "/ll"
+        SlashCmdList["PROFITABLE_LL"] = function(msg)
+            local sub, rest = (msg or ""):lower():match("^%s*(%S*)%s*(.-)%s*$")
+            if sub == "supply" or sub == "crates" or sub == "writs" or sub == "rep" then
+                SlashCmdList["PROFITABLE"]("rep " .. (rest or ""))
+            elseif sub == "roadmap" or sub == "plan" then
+                SlashCmdList["PROFITABLE"]("roadmap " .. (rest or ""))
+            elseif sub == "target" or sub == "recovery" or sub == "prof" or sub == "profession" or sub == "debug" then
+                SlashCmdList["PROFITABLE"](msg)
+            elseif sub == "" then
+                PF.SideWindow.SetTab("LEVELING")
+                if PF.SideWindow.frame and PF.SideWindow.frame.Show then PF.SideWindow.frame:Show() end
+            else
+                SlashCmdList["PROFITABLE"](msg)
+            end
         end
     end
 end
@@ -280,6 +443,15 @@ function PF.Initialize()
     end
 
     RegisterSlashCommands()
+
+    -- Friendly notice if standalone LevelingLad is also enabled
+    local isLoadedFn = (_G.C_AddOns and _G.C_AddOns.IsAddOnLoaded) or _G.IsAddOnLoaded
+    if type(isLoadedFn) == "function" then
+        local okLL, llLoaded = pcall(isLoadedFn, "LevelingLad")
+        if okLL and llLoaded then
+            print("|cffffcc00[Profitable]|r Note: Standalone 'LevelingLad' is also loaded. Profitable now includes all Leveling & Rep/Currency features — you can disable standalone LevelingLad to avoid duplicate AH windows.")
+        end
+    end
 
     local dataStatus, dataInfo = "FRESH", nil
     if PF.GetAHDataStatus then

@@ -14,13 +14,26 @@ local minimapUsesLibDBIcon = false
 local eventFrame = CreateFrame("Frame")
 local playButtons = {}
 local hmButtons = {}
+local levelingPlayButtons = {}
+local repCurrencyButtons = {}
+local repTurnInButtons = {}
+local activeSideTab = "PROFIT"
 local filterTagButtons = {}
 local settingsCheckRows = {}
 local priceSourceButtons = {}
 local snoozedRows = {}
 local TOP_ROWS = 5
 local HM_ROWS = 2
+local REP_TOP_ROWS = 2
 local MAX_SNOOZED_ROWS = 12
+
+local LEVELING_RECOVERY_CYCLE = { "VENDOR", "AH", "DE", "NONE" }
+local LEVELING_RECOVERY_LABELS = {
+    VENDOR = "Recovery: Vendor",
+    AH     = "Recovery: AH",
+    DE     = "Recovery: DE",
+    NONE   = "Recovery: None",
+}
 
 local FILTER_TAGS = {
     {
@@ -128,6 +141,20 @@ local SETTINGS_OPTIONS = {
         desc = "Cap spiked exit prices when MarketFeed 14-day history is present.",
         defaultVal = true,
     },
+    {
+        key = "profitSkillUpsOnly",
+        frameName = "PF_SettingRow_ProfitSkillUps",
+        label = "Profit Tab: Only Show Crafts That Grant Skill-Ups",
+        desc = "Filter Profit tab plays down to profitable recipes that also level your character's profession.",
+        defaultVal = false,
+    },
+    {
+        key = "includeTrainerRecipes",
+        frameName = "PF_SettingRow_LevelingTrainer",
+        label = "Leveling Tab: Include Verified Trainer Lookahead",
+        desc = "Include unlearned recipes verified at a WoW: Forever Profession Trainer when planning leveling paths.",
+        defaultVal = true,
+    },
 }
 
 local PRICE_SOURCE_CHOICES = {
@@ -147,6 +174,15 @@ local function SetBackdropSafe(frame, bgR, bgG, bgB, bgA)
             bg:SetTexture(bgR or 0.05, bgG or 0.06, bgB or 0.08, bgA or 0.94)
         end
         frame._pfBg = bg
+    end
+end
+
+local function SetBtnBgColor(frame, r, g, b, a)
+    if not frame or not frame._pfBg then return end
+    if frame._pfBg.SetColorTexture then
+        frame._pfBg:SetColorTexture(r, g, b, a)
+    elseif frame._pfBg.SetTexture then
+        frame._pfBg:SetTexture(r, g, b, a)
     end
 end
 
@@ -207,6 +243,27 @@ function PF.SideWindow.SnoozeOpportunity(opp, isPermanent)
         local dispName = entry.itemLink or entry.itemName or entry.key
         print(string.format(
             "|cff00ff88[Profitable]|r Hidden %s %s. (Restore anytime in Options -> Snoozed Plays or /pf unhide)",
+            dispName,
+            durLabel
+        ))
+        PF.SideWindow.ApplySnoozeChange()
+    end
+    return entry
+end
+
+function PF.SideWindow.SnoozeLevelingPlay(play, isPermanent)
+    if type(play) ~= "table" or not PF.SnoozeLevelingPlay then
+        return nil
+    end
+    local dur = isPermanent and 0 or nil
+    local reason = isPermanent and "permanent" or "manual"
+    local entry = PF.SnoozeLevelingPlay(play, dur, reason)
+    if entry then
+        local durSec = entry.durationSeconds or 86400
+        local durLabel = isPermanent and "permanently" or ((durSec == 86400) and "for 24h" or ("for " .. PF.FormatAgeShort(durSec)))
+        local dispName = entry.itemLink or entry.itemName or entry.key
+        print(string.format(
+            "|cff00ccff[Profitable]|r Hidden %s from Leveling Top 5 %s (still usable in Milestone Path; restore in Options or /pf unhide).",
             dispName,
             durLabel
         ))
@@ -749,12 +806,24 @@ function PF.SideWindow.ApplySnoozeChange()
         elseif PF.AHVerifier.RecalculateFromCache then
             PF.AHVerifier.RecalculateFromCache()
         end
+        if (activeSideTab == "LEVELING" or (Profitable_DB and Profitable_DB.lastLevelingPlays and #Profitable_DB.lastLevelingPlays > 0))
+            and PF.AHVerifier.RefreshLevelingForSnoozeChange then
+            local activeProf = PF.RecipeScanner and PF.RecipeScanner.GetActiveProfession and PF.RecipeScanner.GetActiveProfession()
+            local scanStatus = activeProf and PF.RecipeScanner.GetProfessionScanStatus and PF.RecipeScanner.GetProfessionScanStatus(activeProf.skillLine)
+            if scanStatus == "READY" then
+                PF.AHVerifier.RefreshLevelingForSnoozeChange(activeProf.skillLine)
+            end
+        end
     end
     if sideFrame and (not sideFrame.IsShown or sideFrame:IsShown()) then
-        PF.SideWindow.RefreshRows()
-        if not PF.AHVerifier.IsRunning() and sideFrame.statusText and status == "FRESH" then
-            local count = (Profitable_DB and Profitable_DB.lastTopPlays and #Profitable_DB.lastTopPlays) or 0
-            sideFrame.statusText:SetText(string.format("Top %d Ready", count))
+        if activeSideTab == "LEVELING" then
+            PF.SideWindow.Refresh()
+        else
+            PF.SideWindow.RefreshRows()
+            if not PF.AHVerifier.IsRunning() and sideFrame.statusText and status == "FRESH" then
+                local count = (Profitable_DB and Profitable_DB.lastTopPlays and #Profitable_DB.lastTopPlays) or 0
+                sideFrame.statusText:SetText(string.format("Top %d Ready", count))
+            end
         end
     end
     if settingsFrame and settingsFrame.snoozedTitleText then
@@ -787,8 +856,20 @@ function PF.SideWindow.ApplyFilterChange()
         PF.InvalidateAHStatusCache()
     end
     local status = (PF.GetAHDataStatus and PF.GetAHDataStatus()) or "FRESH"
-    if status == "FRESH" and not PF.AHVerifier.IsRunning() and PF.AHVerifier.RecalculateFromCache then
-        PF.AHVerifier.RecalculateFromCache()
+    if status == "FRESH" and not PF.AHVerifier.IsRunning() then
+        if PF.AHVerifier.RecalculateFromCache then
+            PF.AHVerifier.RecalculateFromCache()
+        end
+        if activeSideTab == "LEVELING" and PF.AHVerifier.RecalculateLevelingFromCache then
+            local activeProf = PF.RecipeScanner and PF.RecipeScanner.GetActiveProfession and PF.RecipeScanner.GetActiveProfession()
+            local scanStatus = activeProf and PF.RecipeScanner.GetProfessionScanStatus and PF.RecipeScanner.GetProfessionScanStatus(activeProf.skillLine)
+            if scanStatus == "READY" then
+                PF.AHVerifier.RecalculateLevelingFromCache(activeProf.skillLine)
+            end
+        elseif activeSideTab == "REPUTATION" and PF.ReputationEngine and PF.ReputationEngine.FindTopPlaysForProvider then
+            local provId = (Profitable_DB and Profitable_DB.settings and Profitable_DB.settings.repSelectedProvider) or "SUPPLY_FACTION"
+            PF.ReputationEngine.FindTopPlaysForProvider(provId, { enforceBudget = true })
+        end
     end
     if sideFrame and (not sideFrame.IsShown or sideFrame:IsShown()) then
         PF.SideWindow.Refresh()
@@ -1234,17 +1315,188 @@ function PF.SideWindow.ToggleSettingsWindow()
     end
 end
 
+local function CreateLevelingPlayButton(parent, frameName, yOffset)
+    local btn = CreateFrame("Button", frameName, parent)
+    if btn.SetSize then btn:SetSize(352, 50) end
+    if btn.SetPoint then btn:SetPoint("TOPLEFT", parent, "TOPLEFT", 12, yOffset) end
+    if btn.RegisterForClicks then
+        pcall(btn.RegisterForClicks, btn, "LeftButtonUp", "RightButtonUp")
+    end
+    SetBackdropSafe(btn, 0.10, 0.13, 0.18, 0.94)
+
+    local mainText = btn.CreateFontString and btn:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+    if mainText then
+        if mainText.SetPoint then mainText:SetPoint("TOPLEFT", btn, "TOPLEFT", 8, -6) end
+        if mainText.SetWidth then mainText:SetWidth(312) end
+        if mainText.SetJustifyH then mainText:SetJustifyH("LEFT") end
+        if mainText.SetWordWrap then pcall(mainText.SetWordWrap, mainText, false) end
+    end
+
+    local subText = btn.CreateFontString and btn:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    if subText then
+        if subText.SetPoint then subText:SetPoint("TOPLEFT", mainText, "BOTTOMLEFT", 0, -4) end
+        if subText.SetWidth then subText:SetWidth(332) end
+        if subText.SetJustifyH then subText:SetJustifyH("LEFT") end
+        if subText.SetWordWrap then pcall(subText.SetWordWrap, subText, false) end
+    end
+
+    local snoozeBtn = CreateFrame("Button", frameName .. "_Snooze", btn)
+    if snoozeBtn.SetSize then snoozeBtn:SetSize(18, 18) end
+    if snoozeBtn.SetPoint then snoozeBtn:SetPoint("TOPRIGHT", btn, "TOPRIGHT", -4, -4) end
+    SetBackdropSafe(snoozeBtn, 0.22, 0.14, 0.16, 0.85)
+    local snoozeText = snoozeBtn.CreateFontString and snoozeBtn:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    if snoozeText then
+        if snoozeText.SetPoint then snoozeText:SetPoint("CENTER", snoozeBtn, "CENTER", 0, 0) end
+        if snoozeText.SetText then snoozeText:SetText("|cffff8888x|r") end
+    end
+    snoozeBtn:SetScript("OnClick", function()
+        if btn._levelingPlay then
+            local isPerm = (_G.IsShiftKeyDown and _G.IsShiftKeyDown()) == true
+            PF.SideWindow.SnoozeLevelingPlay(btn._levelingPlay, isPerm)
+        end
+    end)
+
+    btn:SetScript("OnClick", function(self, mouseButton)
+        if self._needsAHScan then
+            PF.SideWindow.TriggerAHScan()
+        elseif self._needsProfScan then
+            PF.SideWindow.TriggerProfessionScan()
+        elseif self._levelingPlay then
+            if mouseButton == "RightButton" then
+                local isPerm = (_G.IsShiftKeyDown and _G.IsShiftKeyDown()) == true
+                PF.SideWindow.SnoozeLevelingPlay(self._levelingPlay, isPerm)
+            elseif PF.DetailWindow and PF.DetailWindow.ShowPlay then
+                PF.DetailWindow.ShowPlay(self._levelingPlay)
+            end
+        end
+    end)
+
+    btn.mainText = mainText
+    btn.subText = subText
+    btn.snoozeBtn = snoozeBtn
+    return btn
+end
+
+local function CreateRepPlayButton(parent, frameName, yOffset, bgR, bgG, bgB)
+    local btn = CreateFrame("Button", frameName, parent)
+    if btn.SetSize then btn:SetSize(352, 60) end
+    if btn.SetPoint then btn:SetPoint("TOPLEFT", parent, "TOPLEFT", 12, yOffset) end
+    SetBackdropSafe(btn, bgR or 0.10, bgG or 0.14, bgB or 0.18, 0.94)
+
+    local mainText = btn.CreateFontString and btn:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+    if mainText then
+        if mainText.SetPoint then mainText:SetPoint("TOPLEFT", btn, "TOPLEFT", 8, -6) end
+        if mainText.SetWidth then mainText:SetWidth(336) end
+        if mainText.SetJustifyH then mainText:SetJustifyH("LEFT") end
+        if mainText.SetWordWrap then pcall(mainText.SetWordWrap, mainText, false) end
+    end
+
+    local subText = btn.CreateFontString and btn:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    if subText then
+        if subText.SetPoint then subText:SetPoint("TOPLEFT", mainText, "BOTTOMLEFT", 0, -4) end
+        if subText.SetWidth then subText:SetWidth(336) end
+        if subText.SetJustifyH then subText:SetJustifyH("LEFT") end
+        if subText.SetWordWrap then pcall(subText.SetWordWrap, subText, false) end
+    end
+
+    local subText2 = btn.CreateFontString and btn:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    if subText2 then
+        if subText2.SetPoint then subText2:SetPoint("TOPLEFT", subText, "BOTTOMLEFT", 0, -2) end
+        if subText2.SetWidth then subText2:SetWidth(336) end
+        if subText2.SetJustifyH then subText2:SetJustifyH("LEFT") end
+        if subText2.SetWordWrap then pcall(subText2.SetWordWrap, subText2, false) end
+    end
+
+    btn:SetScript("OnClick", function(self)
+        if self._needsAHScan then
+            PF.SideWindow.TriggerAHScan()
+        elseif self._repPlay and PF.DetailWindow and PF.DetailWindow.ShowPlay then
+            PF.DetailWindow.ShowPlay(self._repPlay)
+        end
+    end)
+
+    btn.mainText = mainText
+    btn.subText = subText
+    btn.subText2 = subText2
+    return btn
+end
+
+local function CycleLevelingProfession()
+    local charProfs = PF.RecipeScanner and PF.RecipeScanner.GetCharacterProfessions and PF.RecipeScanner.GetCharacterProfessions() or {}
+    local choices = (#charProfs > 0) and charProfs or PF.RecipeDatabase.GetSupportedProfessions()
+    if #choices == 0 then return end
+    local active = PF.RecipeScanner.GetActiveProfession()
+    local curIdx = 1
+    for i, p in ipairs(choices) do
+        if p.skillLine == active.skillLine then
+            curIdx = i
+            break
+        end
+    end
+    local nextProf = choices[(curIdx % #choices) + 1]
+    Profitable_DB = Profitable_DB or {}
+    Profitable_DB.settings = Profitable_DB.settings or {}
+    Profitable_DB.settings.levelingSelectedProfession = nextProf.skillLine
+    if PF.SyncActivePlayWithGoal then PF.SyncActivePlayWithGoal() end
+    PF.SideWindow.RunLevelingSearch()
+end
+
+local function CycleLevelingRecovery()
+    Profitable_DB = Profitable_DB or {}
+    Profitable_DB.settings = Profitable_DB.settings or {}
+    local cur = (Profitable_DB.settings.levelingRecoveryMode or "VENDOR"):upper()
+    local nextMode = "VENDOR"
+    for i, m in ipairs(LEVELING_RECOVERY_CYCLE) do
+        if m == cur then
+            nextMode = LEVELING_RECOVERY_CYCLE[(i % #LEVELING_RECOVERY_CYCLE) + 1]
+            break
+        end
+    end
+    Profitable_DB.settings.levelingRecoveryMode = nextMode
+    PF.SideWindow.RunLevelingSearch()
+end
+
+local function CycleRepProvider()
+    local providers = PF.ReputationDatabase and PF.ReputationDatabase.GetProviders and PF.ReputationDatabase.GetProviders() or {}
+    local ids = {}
+    for _, p in ipairs(providers) do
+        table.insert(ids, p.id)
+    end
+    if #ids > 1 then
+        table.insert(ids, "ALL")
+    end
+    if #ids == 0 then return end
+
+    Profitable_DB = Profitable_DB or {}
+    Profitable_DB.settings = Profitable_DB.settings or {}
+    local cur = (Profitable_DB.settings.repSelectedProvider or ids[1]):upper()
+    local nextId = ids[1]
+    for i, id in ipairs(ids) do
+        if id == cur then
+            nextId = ids[(i % #ids) + 1]
+            break
+        end
+    end
+    Profitable_DB.settings.repSelectedProvider = nextId
+    PF.SideWindow.RunReputationSearch(nextId)
+end
+
 local function EnsureSideWindow()
     if sideFrame then
         AnchorToAuctionHouse()
         return sideFrame
     end
 
+    if Profitable_DB and Profitable_DB.settings and type(Profitable_DB.settings.activeTab) == "string" then
+        local savedTab = Profitable_DB.settings.activeTab:upper()
+        if savedTab == "PROFIT" or savedTab == "LEVELING" or savedTab == "REPUTATION" then
+            activeSideTab = savedTab
+        end
+    end
+
     sideFrame = CreateFrame("Frame", "PF_AuctionSideWindow", _G.UIParent)
-    if sideFrame.SetSize then sideFrame:SetSize(360, 530) end
+    if sideFrame.SetSize then sideFrame:SetSize(376, 560) end
     if sideFrame.SetPoint then sideFrame:SetPoint("TOPLEFT", _G.UIParent, "TOPLEFT", 850, -100) end
-    -- Use MEDIUM strata + SetToplevel(true) so Blizzard panels (ProfessionsFrame, AuctionHouseFrame)
-    -- and Profitable windows can freely swap focus when clicked.
     if sideFrame.SetFrameStrata then sideFrame:SetFrameStrata("MEDIUM") end
     if sideFrame.SetToplevel then sideFrame:SetToplevel(true) end
     if sideFrame.SetMovable then sideFrame:SetMovable(true) end
@@ -1262,8 +1514,8 @@ local function EnsureSideWindow()
     -- Header Title
     local title = sideFrame.CreateFontString and sideFrame:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
     if title then
-        if title.SetPoint then title:SetPoint("TOPLEFT", sideFrame, "TOPLEFT", 12, -10) end
-        if title.SetText then title:SetText("|cff00ff88Profitable|r — Top 5 AH Plays") end
+        if title.SetPoint then title:SetPoint("TOPLEFT", sideFrame, "TOPLEFT", 12, -8) end
+        if title.SetText then title:SetText("|cff00ff88Profitable|r — Plays & Leveling") end
     end
 
     local closeBtn = CreateFrame("Button", "PF_SideWindowCloseButton", sideFrame, "UIPanelCloseButton")
@@ -1282,24 +1534,75 @@ local function EnsureSideWindow()
     settingsBtn:SetScript("OnEnter", function(self)
         if not _G.GameTooltip then return end
         _G.GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
-        _G.GameTooltip:AddLine("Profitable Filter & Play Options", 0, 1, 0.5)
-        _G.GameTooltip:AddLine("Open the settings panel to configure Buyout-Only filtering, Disenchant/Craft/Vendor play toggles, and Trainer/Alt recipe options.", 1, 1, 1, true)
+        _G.GameTooltip:AddLine("Profitable Options", 0, 1, 0.5)
+        _G.GameTooltip:AddLine("Configure Price Source, Spending Budget, Buyout-Only filtering, Skill-Up filters, and Snoozed Plays.", 1, 1, 1, true)
         _G.GameTooltip:Show()
     end)
     settingsBtn:SetScript("OnLeave", function()
         if _G.GameTooltip then _G.GameTooltip:Hide() end
     end)
 
+    -- ========================================================================
+    -- 3-Tab Split Header Bar: [Profit] | [Leveling] | [Rep / Currency]
+    -- ========================================================================
+    local tabProfitBtn = CreateFrame("Button", "PF_SideTabProfit", sideFrame)
+    if tabProfitBtn.SetSize then tabProfitBtn:SetSize(112, 22) end
+    if tabProfitBtn.SetPoint then tabProfitBtn:SetPoint("TOPLEFT", sideFrame, "TOPLEFT", 12, -32) end
+    SetBackdropSafe(tabProfitBtn, 0.08, 0.34, 0.22, 0.95)
+    local tabProfitText = tabProfitBtn.CreateFontString and tabProfitBtn:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    if tabProfitText then
+        if tabProfitText.SetPoint then tabProfitText:SetPoint("CENTER", tabProfitBtn, "CENTER", 0, 0) end
+        tabProfitBtn.labelText = tabProfitText
+    end
+    tabProfitBtn:SetScript("OnClick", function()
+        PF.SideWindow.SetTab("PROFIT")
+    end)
+
+    local tabLevelingBtn = CreateFrame("Button", "PF_SideTabLeveling", sideFrame)
+    if tabLevelingBtn.SetSize then tabLevelingBtn:SetSize(112, 22) end
+    if tabLevelingBtn.SetPoint then tabLevelingBtn:SetPoint("LEFT", tabProfitBtn, "RIGHT", 6, 0) end
+    SetBackdropSafe(tabLevelingBtn, 0.14, 0.16, 0.20, 0.92)
+    local tabLevelingText = tabLevelingBtn.CreateFontString and tabLevelingBtn:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    if tabLevelingText then
+        if tabLevelingText.SetPoint then tabLevelingText:SetPoint("CENTER", tabLevelingBtn, "CENTER", 0, 0) end
+        tabLevelingBtn.labelText = tabLevelingText
+    end
+    tabLevelingBtn:SetScript("OnClick", function()
+        PF.SideWindow.SetTab("LEVELING")
+    end)
+
+    local tabRepBtn = CreateFrame("Button", "PF_SideTabReputation", sideFrame)
+    if tabRepBtn.SetSize then tabRepBtn:SetSize(116, 22) end
+    if tabRepBtn.SetPoint then tabRepBtn:SetPoint("LEFT", tabLevelingBtn, "RIGHT", 6, 0) end
+    SetBackdropSafe(tabRepBtn, 0.14, 0.16, 0.20, 0.92)
+    local tabRepText = tabRepBtn.CreateFontString and tabRepBtn:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    if tabRepText then
+        if tabRepText.SetPoint then tabRepText:SetPoint("CENTER", tabRepBtn, "CENTER", 0, 0) end
+        tabRepBtn.labelText = tabRepText
+    end
+    tabRepBtn:SetScript("OnClick", function()
+        PF.SideWindow.SetTab("REPUTATION")
+    end)
+
+    -- ========================================================================
+    -- TAB 1: PROFIT PANEL (Preserves 100% of Profitable's exact controls)
+    -- ========================================================================
+    local profitPanel = CreateFrame("Frame", "PF_SideProfitPanel", sideFrame)
+    if profitPanel.SetPoint then
+        profitPanel:SetPoint("TOPLEFT", sideFrame, "TOPLEFT", 0, -28)
+        profitPanel:SetPoint("BOTTOMRIGHT", sideFrame, "BOTTOMRIGHT", 0, 0)
+    end
+
     -- Gold & Known Recipes info line
-    local infoText = sideFrame.CreateFontString and sideFrame:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    local infoText = profitPanel.CreateFontString and profitPanel:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
     if infoText then
-        if infoText.SetPoint then infoText:SetPoint("TOPLEFT", sideFrame, "TOPLEFT", 12, -32) end
+        if infoText.SetPoint then infoText:SetPoint("TOPLEFT", profitPanel, "TOPLEFT", 12, -32) end
     end
 
     -- Primary Run / Stop / Scan Button
-    local findBtn = CreateFrame("Button", "PF_FindOpportunitiesButton", sideFrame, "UIPanelButtonTemplate")
-    if findBtn.SetSize then findBtn:SetSize(165, 24) end
-    if findBtn.SetPoint then findBtn:SetPoint("TOPLEFT", sideFrame, "TOPLEFT", 12, -52) end
+    local findBtn = CreateFrame("Button", "PF_FindOpportunitiesButton", profitPanel, "UIPanelButtonTemplate")
+    if findBtn.SetSize then findBtn:SetSize(172, 24) end
+    if findBtn.SetPoint then findBtn:SetPoint("TOPLEFT", profitPanel, "TOPLEFT", 12, -52) end
     if findBtn.SetText then findBtn:SetText("Find Top 5 Plays") end
     findBtn:SetScript("OnClick", function()
         if PF.AHVerifier.IsRunning() then
@@ -1340,8 +1643,8 @@ local function EnsureSideWindow()
     end)
 
     -- Status / Progress Bar
-    local statusBar = CreateFrame("StatusBar", "PF_SideWindowProgressBar", sideFrame)
-    if statusBar.SetSize then statusBar:SetSize(165, 20) end
+    local statusBar = CreateFrame("StatusBar", "PF_SideWindowProgressBar", profitPanel)
+    if statusBar.SetSize then statusBar:SetSize(172, 20) end
     if statusBar.SetPoint then statusBar:SetPoint("LEFT", findBtn, "RIGHT", 6, 0) end
     if statusBar.SetStatusBarTexture then
         statusBar:SetStatusBarTexture("Interface\\TargetingFrame\\UI-StatusBar")
@@ -1357,17 +1660,17 @@ local function EnsureSideWindow()
     local statusText = statusBar.CreateFontString and statusBar:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
     if statusText then
         if statusText.SetPoint then statusText:SetPoint("CENTER", statusBar, "CENTER", 0, 0) end
-        if statusText.SetWidth then statusText:SetWidth(160) end
+        if statusText.SetWidth then statusText:SetWidth(166) end
         if statusText.SetWordWrap then pcall(statusText.SetWordWrap, statusText, false) end
         if statusText.SetText then statusText:SetText("Ready") end
     end
 
     -- Quick-Toggle Filter Tag Bubbles Bar ([Disenchant] [Craft] [Vendor] [Buyout Only])
     for idx, tag in ipairs(FILTER_TAGS) do
-        local xOff = 12 + ((idx - 1) * 85)
-        local pill = CreateFrame("Button", tag.frameName, sideFrame)
-        if pill.SetSize then pill:SetSize(81, 20) end
-        if pill.SetPoint then pill:SetPoint("TOPLEFT", sideFrame, "TOPLEFT", xOff, -80) end
+        local xOff = 12 + ((idx - 1) * 89)
+        local pill = CreateFrame("Button", tag.frameName, profitPanel)
+        if pill.SetSize then pill:SetSize(84, 20) end
+        if pill.SetPoint then pill:SetPoint("TOPLEFT", profitPanel, "TOPLEFT", xOff, -80) end
         SetBackdropSafe(pill, 0.08, 0.34, 0.22, 0.95)
 
         local labelText = pill.CreateFontString and pill:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
@@ -1396,21 +1699,21 @@ local function EnsureSideWindow()
         filterTagButtons[tag.key] = pill
     end
 
-    local subBanner = sideFrame.CreateFontString and sideFrame:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    local subBanner = profitPanel.CreateFontString and profitPanel:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
     if subBanner then
-        if subBanner.SetPoint then subBanner:SetPoint("TOPLEFT", sideFrame, "TOPLEFT", 12, -106) end
+        if subBanner.SetPoint then subBanner:SetPoint("TOPLEFT", profitPanel, "TOPLEFT", 12, -106) end
         if subBanner.SetText then subBanner:SetText("Top 5 Plays (1 per end-result market — click to expand):") end
     end
 
     for i = 1, TOP_ROWS do
         local yOff = -126 - ((i - 1) * 50)
-        playButtons[i] = CreateOpportunityButton(sideFrame, "PF_SideWindowPlayButton" .. i, yOff, 0.11, 0.13, 0.16)
+        playButtons[i] = CreateOpportunityButton(profitPanel, "PF_SideWindowPlayButton" .. i, yOff, 0.11, 0.13, 0.16)
+        if playButtons[i].SetSize then playButtons[i]:SetSize(352, 46) end
     end
 
-    -- Honorable Mentions Section Header
-    local hmHeader = sideFrame.CreateFontString and sideFrame:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    local hmHeader = profitPanel.CreateFontString and profitPanel:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
     if hmHeader then
-        if hmHeader.SetPoint then hmHeader:SetPoint("TOPLEFT", sideFrame, "TOPLEFT", 12, -384) end
+        if hmHeader.SetPoint then hmHeader:SetPoint("TOPLEFT", profitPanel, "TOPLEFT", 12, -384) end
         if hmHeader.SetText then
             hmHeader:SetText("|cffffd100Honorable Mentions (Best Craft & Vendor Plays):|r")
         end
@@ -1418,9 +1721,343 @@ local function EnsureSideWindow()
 
     for i = 1, HM_ROWS do
         local yOff = -404 - ((i - 1) * 50)
-        hmButtons[i] = CreateOpportunityButton(sideFrame, "PF_SideWindowHMButton" .. i, yOff, 0.13, 0.11, 0.15)
+        hmButtons[i] = CreateOpportunityButton(profitPanel, "PF_SideWindowHMButton" .. i, yOff, 0.13, 0.11, 0.15)
+        if hmButtons[i].SetSize then hmButtons[i]:SetSize(352, 46) end
     end
 
+    -- ========================================================================
+    -- TAB 2: LEVELING PANEL (Profession Leveling + Profitable-Only Checkbox)
+    -- ========================================================================
+    local levelingPanel = CreateFrame("Frame", "PF_SideLevelingPanel", sideFrame)
+    if levelingPanel.SetPoint then
+        levelingPanel:SetPoint("TOPLEFT", sideFrame, "TOPLEFT", 0, -28)
+        levelingPanel:SetPoint("BOTTOMRIGHT", sideFrame, "BOTTOMRIGHT", 0, 0)
+    end
+
+    local lvlProfBtn = CreateFrame("Button", "PF_LevelingProfBtn", levelingPanel, "UIPanelButtonTemplate")
+    if lvlProfBtn.SetSize then lvlProfBtn:SetSize(214, 24) end
+    if lvlProfBtn.SetPoint then lvlProfBtn:SetPoint("TOPLEFT", levelingPanel, "TOPLEFT", 12, -34) end
+    lvlProfBtn:SetScript("OnClick", CycleLevelingProfession)
+
+    local lvlRecoveryBtn = CreateFrame("Button", "PF_LevelingRecoveryBtn", levelingPanel, "UIPanelButtonTemplate")
+    if lvlRecoveryBtn.SetSize then lvlRecoveryBtn:SetSize(132, 24) end
+    if lvlRecoveryBtn.SetPoint then lvlRecoveryBtn:SetPoint("LEFT", lvlProfBtn, "RIGHT", 6, 0) end
+    lvlRecoveryBtn:SetScript("OnClick", CycleLevelingRecovery)
+
+    local lvlTargetPlus5Btn = CreateFrame("Button", "PF_LevelingTargetPlus5Btn", levelingPanel)
+    if lvlTargetPlus5Btn.SetSize then lvlTargetPlus5Btn:SetSize(64, 22) end
+    if lvlTargetPlus5Btn.SetPoint then lvlTargetPlus5Btn:SetPoint("TOPLEFT", levelingPanel, "TOPLEFT", 12, -64) end
+    SetBackdropSafe(lvlTargetPlus5Btn, 0.14, 0.16, 0.20, 0.92)
+    local plus5Text = lvlTargetPlus5Btn.CreateFontString and lvlTargetPlus5Btn:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    if plus5Text then
+        if plus5Text.SetPoint then plus5Text:SetPoint("CENTER", lvlTargetPlus5Btn, "CENTER", 0, 0) end
+        lvlTargetPlus5Btn.labelText = plus5Text
+    end
+    lvlTargetPlus5Btn:SetScript("OnClick", function()
+        Profitable_DB.settings.levelingTargetMode = "PLUS5"
+        Profitable_DB.settings.levelingTargetSkillRank = 0
+        if PF.SyncActivePlayWithGoal then PF.SyncActivePlayWithGoal() end
+        PF.SideWindow.RunLevelingSearch()
+    end)
+
+    local lvlTargetMilestoneBtn = CreateFrame("Button", "PF_LevelingTargetMilestoneBtn", levelingPanel)
+    if lvlTargetMilestoneBtn.SetSize then lvlTargetMilestoneBtn:SetSize(96, 22) end
+    if lvlTargetMilestoneBtn.SetPoint then lvlTargetMilestoneBtn:SetPoint("LEFT", lvlTargetPlus5Btn, "RIGHT", 5, 0) end
+    SetBackdropSafe(lvlTargetMilestoneBtn, 0.10, 0.30, 0.42, 0.95)
+    local milestoneText = lvlTargetMilestoneBtn.CreateFontString and lvlTargetMilestoneBtn:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    if milestoneText then
+        if milestoneText.SetPoint then milestoneText:SetPoint("CENTER", lvlTargetMilestoneBtn, "CENTER", 0, 0) end
+        lvlTargetMilestoneBtn.labelText = milestoneText
+    end
+    lvlTargetMilestoneBtn:SetScript("OnClick", function()
+        Profitable_DB.settings.levelingTargetMode = "MILESTONE"
+        Profitable_DB.settings.levelingTargetSkillRank = 0
+        if PF.SyncActivePlayWithGoal then PF.SyncActivePlayWithGoal() end
+        PF.SideWindow.RunLevelingSearch()
+    end)
+
+    local lvlTargetInput = CreateFrame("EditBox", "PF_LevelingTargetInput", levelingPanel, "InputBoxTemplate")
+    if lvlTargetInput.SetSize then lvlTargetInput:SetSize(44, 20) end
+    if lvlTargetInput.SetPoint then lvlTargetInput:SetPoint("LEFT", lvlTargetMilestoneBtn, "RIGHT", 8, 0) end
+    if lvlTargetInput.SetAutoFocus then lvlTargetInput:SetAutoFocus(false) end
+    lvlTargetInput:SetScript("OnEnterPressed", function(self)
+        local n = tonumber(self.GetText and self:GetText() or "")
+        if n and n >= 2 then
+            local clamped = math.max(2, math.min(300, math.floor(n)))
+            Profitable_DB.settings.levelingTargetMode = "CUSTOM"
+            Profitable_DB.settings.levelingCustomTargetSkill = clamped
+            Profitable_DB.settings.levelingTargetSkillRank = clamped
+            if PF.SyncActivePlayWithGoal then PF.SyncActivePlayWithGoal(clamped) end
+            PF.SideWindow.RunLevelingSearch()
+        end
+        if self.ClearFocus then pcall(self.ClearFocus, self) end
+    end)
+
+    -- Checkbox: "Profitable Only" (plays that earn gold or break even while adding skill levels!)
+    local lvlProfitCheck = CreateFrame("CheckButton", "PF_LevelingProfitableOnlyCheck", levelingPanel, "UICheckButtonTemplate")
+    if lvlProfitCheck.SetSize then lvlProfitCheck:SetSize(22, 22) end
+    if lvlProfitCheck.SetPoint then lvlProfitCheck:SetPoint("LEFT", lvlTargetInput, "RIGHT", 6, 0) end
+    local lvlProfitLabel = lvlProfitCheck.CreateFontString and lvlProfitCheck:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    if lvlProfitLabel then
+        if lvlProfitLabel.SetPoint then lvlProfitLabel:SetPoint("LEFT", lvlProfitCheck, "RIGHT", 2, 0) end
+        if lvlProfitLabel.SetText then lvlProfitLabel:SetText("|cff00ff88Profitable Only|r") end
+    end
+    lvlProfitCheck:SetScript("OnClick", function(self)
+        local checked = (self.GetChecked and self:GetChecked()) == true
+        Profitable_DB = Profitable_DB or {}
+        Profitable_DB.settings = Profitable_DB.settings or {}
+        Profitable_DB.settings.levelingProfitableOnly = checked
+        PF.SideWindow.RunLevelingSearch()
+    end)
+    lvlProfitCheck:SetScript("OnEnter", function(self)
+        if not _G.GameTooltip then return end
+        _G.GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+        _G.GameTooltip:AddLine("Profitable Leveling Plays Only", 0, 1, 0.5)
+        _G.GameTooltip:AddLine("Only show recipes that grant profession skill-ups AND make a profit (or break even) after Vendor / AH / DE recovery.", 1, 1, 1, true)
+        _G.GameTooltip:Show()
+    end)
+    lvlProfitCheck:SetScript("OnLeave", function()
+        if _G.GameTooltip then _G.GameTooltip:Hide() end
+    end)
+
+    local lvlFindBtn = CreateFrame("Button", "PF_LevelingFindBtn", levelingPanel, "UIPanelButtonTemplate")
+    if lvlFindBtn.SetSize then lvlFindBtn:SetSize(172, 24) end
+    if lvlFindBtn.SetPoint then lvlFindBtn:SetPoint("TOPLEFT", levelingPanel, "TOPLEFT", 12, -92) end
+    if lvlFindBtn.SetText then lvlFindBtn:SetText("Find Leveling Plays") end
+    lvlFindBtn:SetScript("OnClick", function()
+        if PF.AHVerifier.IsRunning() then
+            PF.AHVerifier.Stop("USER_STOPPED")
+            return
+        end
+        local active = PF.RecipeScanner.GetActiveProfession()
+        local scanStatus = PF.RecipeScanner.GetProfessionScanStatus and PF.RecipeScanner.GetProfessionScanStatus(active.skillLine) or "READY"
+        if scanStatus ~= "READY" then
+            PF.SideWindow.TriggerProfessionScan()
+            return
+        end
+        local dataStatus = (PF.GetAHDataStatus and PF.GetAHDataStatus()) or "FRESH"
+        if dataStatus == "NO_DATA" or dataStatus == "STALE" then
+            PF.SideWindow.TriggerAHScan()
+            return
+        end
+        PF.SideWindow.RunLevelingSearch((_G.IsShiftKeyDown and _G.IsShiftKeyDown()) == true)
+    end)
+
+    local lvlRoadmapBtn = CreateFrame("Button", "PF_LevelingRoadmapBtn", levelingPanel, "UIPanelButtonTemplate")
+    if lvlRoadmapBtn.SetSize then lvlRoadmapBtn:SetSize(174, 24) end
+    if lvlRoadmapBtn.SetPoint then lvlRoadmapBtn:SetPoint("LEFT", lvlFindBtn, "RIGHT", 6, 0) end
+    if lvlRoadmapBtn.SetText then lvlRoadmapBtn:SetText("Plan Milestone Roadmap") end
+    lvlRoadmapBtn:SetScript("OnClick", function()
+        PF.SideWindow.PlanRoadmap()
+    end)
+
+    local lvlProgressBar = CreateFrame("StatusBar", "PF_LevelingProgressBar", levelingPanel)
+    if lvlProgressBar.SetSize then lvlProgressBar:SetSize(352, 18) end
+    if lvlProgressBar.SetPoint then lvlProgressBar:SetPoint("TOPLEFT", levelingPanel, "TOPLEFT", 12, -121) end
+    if lvlProgressBar.SetStatusBarTexture then
+        lvlProgressBar:SetStatusBarTexture("Interface\\TargetingFrame\\UI-StatusBar")
+    end
+    if lvlProgressBar.SetMinMaxValues then
+        lvlProgressBar:SetMinMaxValues(0, 1)
+        lvlProgressBar:SetValue(0)
+    end
+    if lvlProgressBar.SetStatusBarColor then
+        lvlProgressBar:SetStatusBarColor(0.10, 0.55, 0.78, 0.90)
+    end
+    SetBackdropSafe(lvlProgressBar, 0.08, 0.10, 0.14, 0.92)
+
+    local lvlProgressText = lvlProgressBar.CreateFontString and lvlProgressBar:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    if lvlProgressText then
+        if lvlProgressText.SetPoint then lvlProgressText:SetPoint("CENTER", lvlProgressBar, "CENTER", 0, 0) end
+        if lvlProgressText.SetWidth then lvlProgressText:SetWidth(344) end
+        if lvlProgressText.SetWordWrap then pcall(lvlProgressText.SetWordWrap, lvlProgressText, false) end
+        if lvlProgressText.SetText then lvlProgressText:SetText("Ready") end
+    end
+
+    local lvlStatusText = levelingPanel.CreateFontString and levelingPanel:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    if lvlStatusText then
+        if lvlStatusText.SetPoint then lvlStatusText:SetPoint("TOPLEFT", levelingPanel, "TOPLEFT", 12, -144) end
+        if lvlStatusText.SetWidth then lvlStatusText:SetWidth(352) end
+        if lvlStatusText.SetJustifyH then lvlStatusText:SetJustifyH("LEFT") end
+    end
+
+    for i = 1, TOP_ROWS do
+        local yOff = -162 - ((i - 1) * 54)
+        levelingPlayButtons[i] = CreateLevelingPlayButton(levelingPanel, "PF_LevelingPlayButton" .. i, yOff)
+    end
+
+    local lvlFooter = levelingPanel.CreateFontString and levelingPanel:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    if lvlFooter then
+        if lvlFooter.SetPoint then lvlFooter:SetPoint("BOTTOMLEFT", levelingPanel, "BOTTOMLEFT", 12, 12) end
+        if lvlFooter.SetWidth then lvlFooter:SetWidth(352) end
+        if lvlFooter.SetJustifyH then lvlFooter:SetJustifyH("LEFT") end
+        if lvlFooter.SetText then
+            lvlFooter:SetText("|cff88aaccTip:|r Recovery cycles Vendor -> AH -> DE -> None. Right-click or 'x' snoozes 24h.")
+        end
+    end
+
+    -- ========================================================================
+    -- TAB 3: REPUTATION & CURRENCY PANEL (Extensible Provider Registry)
+    -- ========================================================================
+    local reputationPanel = CreateFrame("Frame", "PF_SideReputationPanel", sideFrame)
+    if reputationPanel.SetPoint then
+        reputationPanel:SetPoint("TOPLEFT", sideFrame, "TOPLEFT", 0, -28)
+        reputationPanel:SetPoint("BOTTOMRIGHT", sideFrame, "BOTTOMRIGHT", 0, 0)
+    end
+
+    local repProviderBtn = CreateFrame("Button", "PF_RepProviderBtn", reputationPanel, "UIPanelButtonTemplate")
+    if repProviderBtn.SetSize then repProviderBtn:SetSize(248, 24) end
+    if repProviderBtn.SetPoint then repProviderBtn:SetPoint("TOPLEFT", reputationPanel, "TOPLEFT", 12, -34) end
+    repProviderBtn:SetScript("OnClick", CycleRepProvider)
+
+    local repRefreshBtn = CreateFrame("Button", "PF_RepRefreshBtn", reputationPanel, "UIPanelButtonTemplate")
+    if repRefreshBtn.SetSize then repRefreshBtn:SetSize(98, 24) end
+    if repRefreshBtn.SetPoint then repRefreshBtn:SetPoint("LEFT", repProviderBtn, "RIGHT", 6, 0) end
+    if repRefreshBtn.SetText then repRefreshBtn:SetText("Recalculate") end
+    repRefreshBtn:SetScript("OnClick", function()
+        PF.SideWindow.RunReputationSearch()
+    end)
+
+    local repInfoText = reputationPanel.CreateFontString and reputationPanel:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    if repInfoText then
+        if repInfoText.SetPoint then repInfoText:SetPoint("TOPLEFT", reputationPanel, "TOPLEFT", 12, -64) end
+        if repInfoText.SetWidth then repInfoText:SetWidth(352) end
+        if repInfoText.SetJustifyH then repInfoText:SetJustifyH("LEFT") end
+    end
+
+    -- Custom Rep / Currency Goal Bar: Goal: [Amount] [Currency / Reputation] [Plan Goal]
+    local repGoalLabel = reputationPanel.CreateFontString and reputationPanel:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    if repGoalLabel then
+        if repGoalLabel.SetPoint then repGoalLabel:SetPoint("TOPLEFT", reputationPanel, "TOPLEFT", 12, -88) end
+        if repGoalLabel.SetText then repGoalLabel:SetText("Goal:") end
+    end
+
+    local repGoalAmountInput = CreateFrame("EditBox", "PF_RepGoalAmountInput", reputationPanel, "InputBoxTemplate")
+    if repGoalAmountInput.SetSize then repGoalAmountInput:SetSize(64, 20) end
+    if repGoalAmountInput.SetPoint then repGoalAmountInput:SetPoint("LEFT", repGoalLabel, "RIGHT", 8, 0) end
+    if repGoalAmountInput.SetAutoFocus then repGoalAmountInput:SetAutoFocus(false) end
+
+    local repGoalKindBtn = CreateFrame("Button", "PF_RepGoalKindBtn", reputationPanel)
+    if repGoalKindBtn.SetSize then repGoalKindBtn:SetSize(112, 22) end
+    if repGoalKindBtn.SetPoint then repGoalKindBtn:SetPoint("LEFT", repGoalAmountInput, "RIGHT", 6, 0) end
+    SetBackdropSafe(repGoalKindBtn, 0.08, 0.28, 0.42, 0.95)
+    local repGoalKindText = repGoalKindBtn.CreateFontString and repGoalKindBtn:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    if repGoalKindText then
+        if repGoalKindText.SetPoint then repGoalKindText:SetPoint("CENTER", repGoalKindBtn, "CENTER", 0, 0) end
+        repGoalKindBtn.labelText = repGoalKindText
+    end
+
+    local function ExecuteRepGoalPlan()
+        Profitable_DB = Profitable_DB or {}
+        Profitable_DB.settings = Profitable_DB.settings or {}
+        local kind = (Profitable_DB.settings.repGoalKind or "REPUTATION"):upper()
+        local raw = repGoalAmountInput.GetText and repGoalAmountInput:GetText() or ""
+        local parsed = tonumber((raw:gsub("[^%d]", "")))
+        local fallback = (kind == "CURRENCY")
+            and (tonumber(Profitable_DB.settings.repCurrencyGoal) or 50)
+            or (tonumber(Profitable_DB.settings.repReputationGoal) or 500)
+        local amount = (parsed and parsed > 0) and math.floor(parsed) or fallback
+        if kind == "CURRENCY" then
+            Profitable_DB.settings.repCurrencyGoal = amount
+        else
+            Profitable_DB.settings.repReputationGoal = amount
+        end
+        if repGoalAmountInput.ClearFocus then pcall(repGoalAmountInput.ClearFocus, repGoalAmountInput) end
+
+        local provId = Profitable_DB.settings.repSelectedProvider or "SUPPLY_FACTION"
+        local plan = PF.ReputationEngine and PF.ReputationEngine.PlanGoal and PF.ReputationEngine.PlanGoal(provId, kind, amount)
+        if plan and PF.DetailWindow and PF.DetailWindow.ShowPlay then
+            PF.DetailWindow.ShowPlay(plan)
+            return plan
+        else
+            print(string.format("|cffffcc00[Profitable]|r No priced %s plays available to build a +%d goal plan yet.", kind:lower(), amount))
+            return nil
+        end
+    end
+
+    repGoalAmountInput:SetScript("OnEnterPressed", function()
+        ExecuteRepGoalPlan()
+    end)
+
+    repGoalKindBtn:SetScript("OnClick", function()
+        Profitable_DB = Profitable_DB or {}
+        Profitable_DB.settings = Profitable_DB.settings or {}
+        local cur = (Profitable_DB.settings.repGoalKind or "REPUTATION"):upper()
+        local nextKind = (cur == "CURRENCY") and "REPUTATION" or "CURRENCY"
+        Profitable_DB.settings.repGoalKind = nextKind
+        local nextVal = (nextKind == "CURRENCY")
+            and (tonumber(Profitable_DB.settings.repCurrencyGoal) or 50)
+            or (tonumber(Profitable_DB.settings.repReputationGoal) or 500)
+        if repGoalAmountInput.SetText then
+            repGoalAmountInput:SetText(tostring(nextVal))
+        end
+        PF.SideWindow.Refresh()
+    end)
+    repGoalKindBtn:SetScript("OnEnter", function(self)
+        if not _G.GameTooltip then return end
+        _G.GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+        _G.GameTooltip:AddLine("Goal Type Toggle (Currency / Reputation)", 1, 0.85, 0.2)
+        _G.GameTooltip:AddLine("Click to switch between planning for Currency (e.g. Merchant's Favor) and Reputation.", 1, 1, 1, true)
+        _G.GameTooltip:Show()
+    end)
+    repGoalKindBtn:SetScript("OnLeave", function()
+        if _G.GameTooltip then _G.GameTooltip:Hide() end
+    end)
+
+    local repPlanGoalBtn = CreateFrame("Button", "PF_RepPlanGoalBtn", reputationPanel, "UIPanelButtonTemplate")
+    if repPlanGoalBtn.SetSize then repPlanGoalBtn:SetSize(116, 22) end
+    if repPlanGoalBtn.SetPoint then repPlanGoalBtn:SetPoint("LEFT", repGoalKindBtn, "RIGHT", 6, 0) end
+    if repPlanGoalBtn.SetText then repPlanGoalBtn:SetText("Plan Goal") end
+    repPlanGoalBtn:SetScript("OnClick", ExecuteRepGoalPlan)
+    repPlanGoalBtn:SetScript("OnEnter", function(self)
+        if not _G.GameTooltip then return end
+        _G.GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+        _G.GameTooltip:AddLine("Plan Custom Reputation / Currency Goal", 0, 1, 0.5)
+        _G.GameTooltip:AddLine("Calculates the exact number of cheapest turn-ins, total gold, and combined shopping list to reach your typed goal.", 1, 1, 1, true)
+        _G.GameTooltip:Show()
+    end)
+    repPlanGoalBtn:SetScript("OnLeave", function()
+        if _G.GameTooltip then _G.GameTooltip:Hide() end
+    end)
+
+    local repCurrencyHeader = reputationPanel.CreateFontString and reputationPanel:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    if repCurrencyHeader then
+        if repCurrencyHeader.SetPoint then repCurrencyHeader:SetPoint("TOPLEFT", reputationPanel, "TOPLEFT", 12, -114) end
+        if repCurrencyHeader.SetText then repCurrencyHeader:SetText("|cff00ff88Top Waylaid Crates (Merchant's Favor / Cost):|r") end
+    end
+
+    for i = 1, REP_TOP_ROWS do
+        local yOff = -132 - ((i - 1) * 66)
+        repCurrencyButtons[i] = CreateRepPlayButton(reputationPanel, "PF_RepCurrencyButton" .. i, yOff, 0.08, 0.16, 0.14)
+    end
+
+    local repTurnInHeader = reputationPanel.CreateFontString and reputationPanel:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    if repTurnInHeader then
+        if repTurnInHeader.SetPoint then repTurnInHeader:SetPoint("TOPLEFT", reputationPanel, "TOPLEFT", 12, -274) end
+        if repTurnInHeader.SetText then repTurnInHeader:SetText("|cff00ccffTop Craftsman's Writs (Reputation / Cost):|r") end
+    end
+
+    for i = 1, REP_TOP_ROWS do
+        local yOff = -292 - ((i - 1) * 66)
+        repTurnInButtons[i] = CreateRepPlayButton(reputationPanel, "PF_RepTurnInButton" .. i, yOff, 0.09, 0.13, 0.20)
+    end
+
+    local repFooter = reputationPanel.CreateFontString and reputationPanel:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    if repFooter then
+        if repFooter.SetPoint then repFooter:SetPoint("BOTTOMLEFT", reputationPanel, "BOTTOMLEFT", 12, 12) end
+        if repFooter.SetWidth then repFooter:SetWidth(352) end
+        if repFooter.SetJustifyH then repFooter:SetJustifyH("LEFT") end
+        if repFooter.SetText then
+            repFooter:SetText("|cffaaaaaaConversion: Forged Delivery Receipt = 15 Favor -> 50 Rep (Friendly+).\nClick any play to open its AH/Vendor shopping list.|r")
+        end
+    end
+
+    sideFrame.tabProfitBtn = tabProfitBtn
+    sideFrame.tabLevelingBtn = tabLevelingBtn
+    sideFrame.tabRepBtn = tabRepBtn
+    sideFrame.profitPanel = profitPanel
+    sideFrame.levelingPanel = levelingPanel
+    sideFrame.reputationPanel = reputationPanel
     sideFrame.infoText = infoText
     sideFrame.findBtn = findBtn
     sideFrame.settingsBtn = settingsBtn
@@ -1431,6 +2068,33 @@ local function EnsureSideWindow()
     sideFrame.hmHeader = hmHeader
     sideFrame.hmButtons = hmButtons
     sideFrame.filterTagButtons = filterTagButtons
+
+    -- Leveling panel references
+    sideFrame.lvlProfBtn = lvlProfBtn
+    sideFrame.lvlRecoveryBtn = lvlRecoveryBtn
+    sideFrame.lvlTargetPlus5Btn = lvlTargetPlus5Btn
+    sideFrame.lvlTargetMilestoneBtn = lvlTargetMilestoneBtn
+    sideFrame.lvlTargetInput = lvlTargetInput
+    sideFrame.lvlProfitCheck = lvlProfitCheck
+    sideFrame.lvlFindBtn = lvlFindBtn
+    sideFrame.lvlRoadmapBtn = lvlRoadmapBtn
+    sideFrame.lvlProgressBar = lvlProgressBar
+    sideFrame.lvlProgressText = lvlProgressText
+    sideFrame.lvlStatusText = lvlStatusText
+    sideFrame.levelingPlayButtons = levelingPlayButtons
+
+    -- Reputation panel references
+    sideFrame.repProviderBtn = repProviderBtn
+    sideFrame.repRefreshBtn = repRefreshBtn
+    sideFrame.repInfoText = repInfoText
+    sideFrame.repGoalAmountInput = repGoalAmountInput
+    sideFrame.repGoalKindBtn = repGoalKindBtn
+    sideFrame.repPlanGoalBtn = repPlanGoalBtn
+    sideFrame.repCurrencyHeader = repCurrencyHeader
+    sideFrame.repTurnInHeader = repTurnInHeader
+    sideFrame.repCurrencyButtons = repCurrencyButtons
+    sideFrame.repTurnInButtons = repTurnInButtons
+    sideFrame.repFooter = repFooter
 
     PF.SideWindow.RefreshFilterControls()
     AnchorToAuctionHouse()
@@ -1453,12 +2117,15 @@ local function PopulateRowButton(btn, opp, rankOrPrefix)
     end
     local verTag = opp.verified and "|cff00ff00[Verified]|r" or "|cffffcc00[Cached]|r"
     local spikeTag = opp.spikeInfo and " |cffff6600[Spike Cap]|r" or ""
+    local skillTag = (opp.givesSkillUp and opp.skillUpDifficulty and PF.Formatter and PF.Formatter.GetDifficultyColor)
+        and string.format(" %s[+Skill]|r", PF.Formatter.GetDifficultyColor(opp.skillUpDifficulty))
+        or ""
     local recTag = (opp.recipe and opp.recipe.isTrainerRecommendation)
         and string.format(" |cff00ccff[%s]|r", opp.recipe.sourceHint or "Trainer")
         or ""
     local line2 = string.format(
-        "   Qty: %dx  |  ROI: %d%%  |  %s%s%s  —  |cff88ccffClick to expand|r",
-        opp.quantity or 1, opp.roiPercent or 0, verTag, spikeTag, recTag
+        "   Qty: %dx  |  ROI: %d%%  |  %s%s%s%s  —  |cff88ccffClick to expand|r",
+        opp.quantity or 1, opp.roiPercent or 0, verTag, spikeTag, skillTag, recTag
     )
     if btn.mainText then btn.mainText:SetText(line1) end
     if btn.subText then btn.subText:SetText(line2) end
@@ -1663,6 +2330,602 @@ function PF.SideWindow.RefreshRows()
     end
 end
 
+function PF.SideWindow.GetTab()
+    return activeSideTab
+end
+
+function PF.SideWindow.SetTab(tabName)
+    local normalized = (type(tabName) == "string" and tabName:upper()) or "PROFIT"
+    if normalized == "LEVEL" or normalized == "LEVELING" or normalized == "PROFESSIONS" or normalized == "PROF" then
+        activeSideTab = "LEVELING"
+    elseif normalized == "REP" or normalized == "REPUTATION" or normalized == "CURRENCY" or normalized == "SUPPLY" or normalized == "CRATES" or normalized == "WRITS" or normalized == "FACTION" then
+        activeSideTab = "REPUTATION"
+    else
+        activeSideTab = "PROFIT"
+    end
+
+    if Profitable_DB and Profitable_DB.settings then
+        Profitable_DB.settings.activeTab = activeSideTab
+    end
+
+    EnsureSideWindow()
+    if activeSideTab == "LEVELING" then
+        local active = PF.RecipeScanner and PF.RecipeScanner.GetActiveProfession and PF.RecipeScanner.GetActiveProfession()
+        local scanStatus = active and PF.RecipeScanner.GetProfessionScanStatus and PF.RecipeScanner.GetProfessionScanStatus(active.skillLine) or "READY"
+        local dataStatus = (PF.GetAHDataStatus and PF.GetAHDataStatus()) or "FRESH"
+        if scanStatus == "READY" and dataStatus == "FRESH" and (not Profitable_DB.lastLevelingPlays or #Profitable_DB.lastLevelingPlays == 0) then
+            PF.AHVerifier.RecalculateLevelingFromCache(active.skillLine)
+        elseif scanStatus ~= "READY" and Profitable_DB and Profitable_DB.settings and Profitable_DB.settings.autoScanProfession ~= false then
+            PF.RecipeScanner.SyncProfessionRecipes(active.skillLine, {
+                allowOpenWindow = true,
+                closeAfterScan = true,
+                quiet = true,
+                onComplete = function()
+                    PF.SideWindow.OnProfessionWindowScanned()
+                end,
+            })
+        end
+    elseif activeSideTab == "REPUTATION" then
+        local dataStatus = (PF.GetAHDataStatus and PF.GetAHDataStatus()) or "FRESH"
+        if dataStatus == "FRESH" and PF.ReputationEngine and PF.ReputationEngine.FindTopPlaysForProvider then
+            local provId = (Profitable_DB and Profitable_DB.settings and Profitable_DB.settings.repSelectedProvider) or "SUPPLY_FACTION"
+            PF.ReputationEngine.FindTopPlaysForProvider(provId, { enforceBudget = true })
+        end
+    end
+
+    PF.SideWindow.Refresh()
+    return activeSideTab
+end
+
+function PF.SideWindow.TriggerProfessionScan()
+    local active = PF.RecipeScanner and PF.RecipeScanner.GetActiveProfession and PF.RecipeScanner.GetActiveProfession()
+    if not active then return false end
+    local ok, state = PF.RecipeScanner.SyncProfessionRecipes(active.skillLine, {
+        allowOpenWindow = true,
+        userClickedScan = true,
+        closeAfterScan = false,
+        onComplete = function()
+            PF.SideWindow.OnProfessionWindowScanned()
+        end,
+    })
+    if state == "READY" then
+        PF.SideWindow.OnProfessionWindowScanned()
+    end
+    return ok, state
+end
+
+function PF.SideWindow.OnProfessionWindowScanned()
+    local active = PF.RecipeScanner and PF.RecipeScanner.GetActiveProfession and PF.RecipeScanner.GetActiveProfession()
+    if not active then return end
+    local dataStatus = (PF.GetAHDataStatus and PF.GetAHDataStatus()) or "FRESH"
+    if dataStatus == "FRESH" and PF.AHVerifier and PF.AHVerifier.RecalculateLevelingFromCache then
+        PF.AHVerifier.RecalculateLevelingFromCache(active.skillLine)
+    end
+    if sideFrame and (not sideFrame.IsShown or sideFrame:IsShown()) then
+        PF.SideWindow.Refresh()
+    end
+end
+
+function PF.SideWindow.UpdateLevelingProgress(currentIdx, totalCount, targetItem)
+    if not sideFrame then return end
+    if sideFrame.lvlFindBtn then
+        sideFrame.lvlFindBtn:SetText("Stop / Accept")
+    end
+    if sideFrame.lvlProgressBar and totalCount and totalCount > 0 then
+        sideFrame.lvlProgressBar:SetMinMaxValues(0, totalCount)
+        sideFrame.lvlProgressBar:SetValue(currentIdx or 0)
+        if sideFrame.lvlProgressBar.SetStatusBarColor then
+            sideFrame.lvlProgressBar:SetStatusBarColor(0.12, 0.68, 0.90, 0.95)
+        end
+    end
+    if sideFrame.lvlProgressText then
+        local name = (targetItem and targetItem.name) or "reagents"
+        sideFrame.lvlProgressText:SetText(string.format("Verifying AH %d/%d: %s", currentIdx or 0, totalCount or 0, name))
+    end
+end
+
+function PF.SideWindow.RunLevelingSearch(forceLiveVerify)
+    EnsureSideWindow()
+    sideFrame:Show()
+    activeSideTab = "LEVELING"
+    if Profitable_DB and Profitable_DB.settings then
+        Profitable_DB.settings.activeTab = "LEVELING"
+    end
+
+    if sideFrame.lvlProgressBar then
+        sideFrame.lvlProgressBar:SetMinMaxValues(0, 1)
+        sideFrame.lvlProgressBar:SetValue(0.25)
+    end
+    if sideFrame.lvlProgressText then
+        sideFrame.lvlProgressText:SetText("Checking profession & AH prices...")
+    end
+
+    local active = PF.RecipeScanner.GetActiveProfession()
+    local scanStatus = PF.RecipeScanner.GetProfessionScanStatus and PF.RecipeScanner.GetProfessionScanStatus(active.skillLine) or "READY"
+    if scanStatus ~= "READY" then
+        if Profitable_DB and Profitable_DB.settings and Profitable_DB.settings.autoScanProfession ~= false then
+            if sideFrame.lvlProgressText then
+                sideFrame.lvlProgressText:SetText(string.format("Scanning %s recipes...", active.name or "profession"))
+            end
+            local ok, state = PF.RecipeScanner.SyncProfessionRecipes(active.skillLine, {
+                allowOpenWindow = true,
+                closeAfterScan = true,
+                quiet = true,
+                onComplete = function()
+                    PF.SideWindow.OnProfessionWindowScanned()
+                end,
+            })
+            if state == "READY" then
+                scanStatus = "READY"
+            end
+        end
+    end
+
+    if scanStatus ~= "READY" then
+        if Profitable_DB then Profitable_DB.lastLevelingPlays = {} end
+        PF.SideWindow.Refresh()
+        return {}
+    end
+
+    local dataStatus = (PF.GetAHDataStatus and PF.GetAHDataStatus()) or "FRESH"
+    if dataStatus == "NO_DATA" or (dataStatus == "STALE" and not forceLiveVerify) then
+        if Profitable_DB then Profitable_DB.lastLevelingPlays = {} end
+        PF.SideWindow.Refresh()
+        return {}
+    end
+
+    if sideFrame.lvlFindBtn then sideFrame.lvlFindBtn:SetText("Stop / Accept") end
+    if sideFrame.lvlProgressText then sideFrame.lvlProgressText:SetText("Calculating cheapest leveling plays...") end
+
+    local plays = PF.AHVerifier.StartLevelingVerification(active.skillLine, {
+        forceLiveVerify = (forceLiveVerify == true),
+        onUpdate = function(idx, total, target)
+            PF.SideWindow.UpdateLevelingProgress(idx, total, target)
+        end,
+        onFinish = function()
+            PF.SideWindow.Refresh()
+        end,
+    })
+    if not PF.AHVerifier.IsRunning() then
+        PF.SideWindow.Refresh()
+    end
+    return plays
+end
+
+function PF.SideWindow.PlanRoadmap(customTarget)
+    local active = PF.RecipeScanner.GetActiveProfession()
+    local scanStatus = PF.RecipeScanner.GetProfessionScanStatus and PF.RecipeScanner.GetProfessionScanStatus(active.skillLine) or "READY"
+    if scanStatus ~= "READY" then
+        print(string.format("|cffffcc00[Profitable]|r Open %s first to scan live recipes before planning a Milestone Roadmap.", active.name or "Profession"))
+        PF.SideWindow.TriggerProfessionScan()
+        return nil
+    end
+    local goal = PF.GetTargetSkill(active.rank, active.maxRank, customTarget)
+    local roadmap = PF.LevelingEngine.PlanMilestonePath(active.skillLine, active.rank, goal)
+    if Profitable_DB then
+        Profitable_DB.lastRoadmap = roadmap
+    end
+    if PF.DetailWindow and PF.DetailWindow.ShowRoadmap then
+        PF.DetailWindow.ShowRoadmap(roadmap)
+    end
+    return roadmap
+end
+
+function PF.SideWindow.RunReputationSearch(providerIdOverride)
+    EnsureSideWindow()
+    sideFrame:Show()
+    activeSideTab = "REPUTATION"
+    if Profitable_DB and Profitable_DB.settings then
+        Profitable_DB.settings.activeTab = "REPUTATION"
+    end
+
+    local provId = providerIdOverride
+        or (Profitable_DB and Profitable_DB.settings and Profitable_DB.settings.repSelectedProvider)
+        or "SUPPLY_FACTION"
+    local result = PF.ReputationEngine.FindTopPlaysForProvider(provId, { enforceBudget = true })
+    PF.SideWindow.Refresh()
+    return result
+end
+
+local function RefreshLevelingRows()
+    if not sideFrame then return end
+    local settings = (Profitable_DB and Profitable_DB.settings) or {}
+    local active = PF.RecipeScanner.GetActiveProfession()
+    local targetSkill = PF.GetTargetSkill(active.rank, active.maxRank)
+
+    if sideFrame.lvlProfBtn then
+        sideFrame.lvlProfBtn:SetText(string.format("%s (%d/%d)", active.name or "Profession", active.rank or 1, active.maxRank or 75))
+    end
+    if sideFrame.lvlRecoveryBtn then
+        local rMode = (settings.levelingRecoveryMode or "VENDOR"):upper()
+        sideFrame.lvlRecoveryBtn:SetText(LEVELING_RECOVERY_LABELS[rMode] or "Recovery: Vendor")
+    end
+
+    local tMode = settings.levelingTargetMode or "MILESTONE"
+    if sideFrame.lvlTargetPlus5Btn then
+        local txt = (tMode == "PLUS5") and "|cff00ff88+5 pts|r" or "|cffaaaaaa+5 pts|r"
+        if sideFrame.lvlTargetPlus5Btn.labelText then sideFrame.lvlTargetPlus5Btn.labelText:SetText(txt) end
+        SetBtnBgColor(sideFrame.lvlTargetPlus5Btn, (tMode == "PLUS5") and 0.08 or 0.14, (tMode == "PLUS5") and 0.30 or 0.16, (tMode == "PLUS5") and 0.42 or 0.20, 0.95)
+    end
+    if sideFrame.lvlTargetMilestoneBtn then
+        local nextM = PF.GetNextMilestone(active.rank, active.maxRank)
+        local lbl = string.format("Next (%d)", nextM)
+        local txt = (tMode == "MILESTONE") and ("|cff00ff88" .. lbl .. "|r") or ("|cffaaaaaa" .. lbl .. "|r")
+        if sideFrame.lvlTargetMilestoneBtn.labelText then sideFrame.lvlTargetMilestoneBtn.labelText:SetText(txt) end
+        SetBtnBgColor(sideFrame.lvlTargetMilestoneBtn, (tMode == "MILESTONE") and 0.08 or 0.14, (tMode == "MILESTONE") and 0.30 or 0.16, (tMode == "MILESTONE") and 0.42 or 0.20, 0.95)
+    end
+    if sideFrame.lvlTargetInput and not (sideFrame.lvlTargetInput.HasFocus and sideFrame.lvlTargetInput:HasFocus()) then
+        sideFrame.lvlTargetInput:SetText(tostring(targetSkill))
+    end
+    if sideFrame.lvlProfitCheck and sideFrame.lvlProfitCheck.SetChecked then
+        sideFrame.lvlProfitCheck:SetChecked(settings.levelingProfitableOnly == true)
+    end
+
+    local scanStatus, scanInfo = PF.RecipeScanner.GetProfessionScanStatus(active.skillLine)
+    local dataStatus, dataInfo = (PF.GetAHDataStatus and PF.GetAHDataStatus()) or "FRESH", {}
+
+    if sideFrame.lvlFindBtn then
+        if PF.AHVerifier.IsRunning() then
+            sideFrame.lvlFindBtn:SetText("Stop / Accept")
+        elseif scanStatus ~= "READY" then
+            sideFrame.lvlFindBtn:SetText("Open " .. (active.name or "Prof") .. " to Scan")
+        elseif dataStatus == "NO_DATA" or dataStatus == "STALE" then
+            sideFrame.lvlFindBtn:SetText("Scan AH Now")
+        else
+            sideFrame.lvlFindBtn:SetText("Find Leveling Plays")
+        end
+    end
+
+    if not PF.AHVerifier.IsRunning() and sideFrame.lvlProgressBar and sideFrame.lvlProgressText then
+        sideFrame.lvlProgressBar:SetMinMaxValues(0, 1)
+        if scanStatus ~= "READY" then
+            sideFrame.lvlProgressBar:SetValue(0)
+            if sideFrame.lvlProgressBar.SetStatusBarColor then sideFrame.lvlProgressBar:SetStatusBarColor(0.75, 0.55, 0.12, 0.90) end
+            sideFrame.lvlProgressText:SetText("Open " .. (active.name or "Profession") .. " to Scan Recipes")
+        elseif dataStatus == "NO_DATA" then
+            sideFrame.lvlProgressBar:SetValue(0)
+            if sideFrame.lvlProgressBar.SetStatusBarColor then sideFrame.lvlProgressBar:SetStatusBarColor(0.75, 0.25, 0.20, 0.90) end
+            sideFrame.lvlProgressText:SetText("AH Scan Needed")
+        elseif dataStatus == "STALE" then
+            sideFrame.lvlProgressBar:SetValue(0)
+            if sideFrame.lvlProgressBar.SetStatusBarColor then sideFrame.lvlProgressBar:SetStatusBarColor(0.80, 0.50, 0.12, 0.90) end
+            sideFrame.lvlProgressText:SetText("AH Data Stale (" .. (dataInfo.ageText or "24h+") .. ")")
+        else
+            local playList = (Profitable_DB and Profitable_DB.lastLevelingPlays) or {}
+            local anyVerified = playList[1] and playList[1].verified == true
+            sideFrame.lvlProgressBar:SetValue(#playList > 0 and 1 or 0)
+            if sideFrame.lvlProgressBar.SetStatusBarColor then
+                sideFrame.lvlProgressBar:SetStatusBarColor(0.10, 0.58, 0.72, 0.90)
+            end
+            if #playList > 0 then
+                sideFrame.lvlProgressText:SetText(string.format(
+                    "Top %d Ready (%s — %s)",
+                    #playList,
+                    anyVerified and "Live AH Verified" or (dataInfo.activeSource or "Cached Scan"),
+                    active.name or "Profession"
+                ))
+            else
+                sideFrame.lvlProgressText:SetText("Ready — Click 'Find Leveling Plays'")
+            end
+        end
+    end
+
+    if scanStatus ~= "READY" then
+        if sideFrame.lvlStatusText then
+            local msg = (scanStatus == "NEEDS_RESCAN")
+                and string.format("|cffffcc00%s changed (%s -> %d) — open window to refresh recipes:|r", active.name, tostring(scanInfo.scannedRank or "?"), active.rank or 1)
+                or string.format("|cffffcc00Open %s once so Profitable can scan live recipes:|r", active.name or "Profession")
+            sideFrame.lvlStatusText:SetText(msg)
+        end
+        local b1 = levelingPlayButtons[1]
+        if b1 then
+            b1._levelingPlay = nil
+            b1._needsAHScan = false
+            b1._needsProfScan = true
+            b1:Show()
+            if b1.snoozeBtn then b1.snoozeBtn:Hide() end
+            if b1.mainText then b1.mainText:SetText(string.format("|cffffcc00Open %s to Calculate Plays|r", active.name or "Profession")) end
+            if b1.subText then b1.subText:SetText("Click here to open your crafting window & scan live orange/yellow/green recipes.") end
+        end
+        for i = 2, TOP_ROWS do
+            if levelingPlayButtons[i] then levelingPlayButtons[i]:Hide() end
+        end
+        return
+    end
+
+    if dataStatus == "NO_DATA" or dataStatus == "STALE" then
+        if sideFrame.lvlStatusText then
+            sideFrame.lvlStatusText:SetText("|cffffcc00Auction House scan required before calculating leveling plays:|r")
+        end
+        local b1 = levelingPlayButtons[1]
+        if b1 then
+            b1._levelingPlay = nil
+            b1._needsAHScan = true
+            b1._needsProfScan = false
+            b1:Show()
+            if b1.snoozeBtn then b1.snoozeBtn:Hide() end
+            if b1.mainText then b1.mainText:SetText("|cffffcc00Scan AH Required (" .. (dataInfo.ageText or "No Data") .. ")|r") end
+            if b1.subText then b1.subText:SetText("Open the Auction House and click 'Scan AH Now' to fetch live prices.") end
+        end
+        for i = 2, TOP_ROWS do
+            if levelingPlayButtons[i] then levelingPlayButtons[i]:Hide() end
+        end
+        return
+    end
+
+    local plays = (Profitable_DB and Profitable_DB.lastLevelingPlays) or {}
+    local profOnlyNote = (settings.levelingProfitableOnly == true) and " |cff00ff88[Profitable Only]|r" or ""
+    if sideFrame.lvlStatusText then
+        sideFrame.lvlStatusText:SetText(string.format(
+            "Goal: |cff00ccff%d -> %d|r  |  Top %d plays%s:",
+            active.rank or 1, targetSkill, #plays, profOnlyNote
+        ))
+    end
+
+    for i = 1, TOP_ROWS do
+        local btn = levelingPlayButtons[i]
+        local play = plays[i]
+        if play then
+            btn._levelingPlay = play
+            btn._needsAHScan = false
+            btn._needsProfScan = false
+            btn:Show()
+            if btn.snoozeBtn then btn.snoozeBtn:Show() end
+            local badge = PF.Formatter.FormatDifficultyBadge(play.startDifficulty, play.endDifficulty)
+            local profitTag = (play.netCost and play.netCost < 0) and " |cff00ff00[Profit!]|r" or ""
+            local trTag = play.needsTrainer and " |cffffcc00[Trainer]|r" or ""
+            if btn.mainText then
+                btn.mainText:SetText(string.format("#%d %s%s%s %s", i, play.outputLink or play.recipeName or "Recipe", trTag, profitTag, badge))
+            end
+            local cpspStr = (play.cpspRounded and play.cpspRounded < 0)
+                and string.format("|cff00ff00+%s/pt|r", PF.Formatter.FormatMoneyColored(math.abs(play.cpspRounded), true))
+                or string.format("%s/pt", PF.Formatter.FormatMoneyColored(play.cpspRounded or 0, true))
+            if btn.subText then
+                btn.subText:SetText(string.format(
+                    "   Craft %dx (%d->%d)  |  %s  |  Net: %s",
+                    play.expectedCrafts or 0,
+                    play.startSkill or 0,
+                    play.targetSkill or 0,
+                    cpspStr,
+                    PF.Formatter.FormatNetCost(play.netCost, true)
+                ))
+            end
+        else
+            btn._levelingPlay = nil
+            btn._needsAHScan = false
+            btn._needsProfScan = false
+            if btn.snoozeBtn then btn.snoozeBtn:Hide() end
+            if i == 1 and #plays == 0 then
+                btn:Show()
+                if btn.mainText then
+                    if settings.levelingProfitableOnly then
+                        btn.mainText:SetText("|cffffcc00No profitable skill-up plays found for current settings.|r")
+                    else
+                        btn.mainText:SetText("|cffaaaaaaNo leveling plays calculated yet.|r")
+                    end
+                end
+                if btn.subText then
+                    if settings.levelingProfitableOnly then
+                        btn.subText:SetText("Try switching Recovery to AH or DE, or uncheck 'Profitable Only'.")
+                    else
+                        btn.subText:SetText("Click 'Find Leveling Plays' above to optimize your profession path.")
+                    end
+                end
+            else
+                btn:Hide()
+            end
+        end
+    end
+end
+
+local function RefreshReputationRows()
+    if not sideFrame then return end
+    local settings = (Profitable_DB and Profitable_DB.settings) or {}
+    local provId = settings.repSelectedProvider or "SUPPLY_FACTION"
+    local result = Profitable_DB and Profitable_DB.lastReputationPlays
+    local dataStatus = (PF.GetAHDataStatus and PF.GetAHDataStatus()) or "FRESH"
+
+    if not result and dataStatus == "FRESH" and PF.ReputationEngine and PF.ReputationEngine.FindTopPlaysForProvider then
+        result = PF.ReputationEngine.FindTopPlaysForProvider(provId, { enforceBudget = true })
+    end
+
+    local providerName = (result and result.providerName)
+        or (PF.ReputationDatabase and PF.ReputationDatabase.GetPlayerFactionInfo().name)
+        or "Reputation & Currency"
+    if sideFrame.repProviderBtn then
+        sideFrame.repProviderBtn:SetText(providerName)
+    end
+
+    if sideFrame.repInfoText then
+        local npc = result and result.faction and result.faction.npc
+        local loc = result and result.faction and result.faction.location
+        local standingNote = ""
+        if result and result.standing then
+            standingNote = string.format("  |  |cff00ff88%d/%d|r", result.standing.currentInStanding or 0, result.standing.maxInStanding or 3000)
+        end
+        if npc and npc ~= "" then
+            sideFrame.repInfoText:SetText(string.format("|cffffd100Turn-in:|r %s — %s%s", npc, loc or "", standingNote))
+        else
+            sideFrame.repInfoText:SetText("|cffaaaaaaSelect a faction or currency hub above to compare turn-in costs.|r")
+        end
+    end
+
+    local goalKind = (settings.repGoalKind or "REPUTATION"):upper()
+    local isCurrGoal = (goalKind == "CURRENCY")
+    local goalAmt = isCurrGoal
+        and (tonumber(settings.repCurrencyGoal) or 50)
+        or (tonumber(settings.repReputationGoal) or 500)
+    if sideFrame.repGoalAmountInput and not (sideFrame.repGoalAmountInput.HasFocus and sideFrame.repGoalAmountInput:HasFocus()) then
+        sideFrame.repGoalAmountInput:SetText(tostring(goalAmt))
+    end
+    if sideFrame.repGoalKindBtn then
+        local currShort = (result and result.provider and result.provider.currencyName == "Merchant's Favor") and "Favor" or "Currency"
+        local kindTxt = isCurrGoal
+            and string.format("|cff00ff88%s|r", currShort)
+            or "|cff00ccffReputation|r"
+        if sideFrame.repGoalKindBtn.SetText then sideFrame.repGoalKindBtn:SetText(kindTxt) end
+        if sideFrame.repGoalKindBtn.labelText then sideFrame.repGoalKindBtn.labelText:SetText(kindTxt) end
+        SetBtnBgColor(sideFrame.repGoalKindBtn, isCurrGoal and 0.08 or 0.08, isCurrGoal and 0.34 or 0.26, isCurrGoal and 0.22 or 0.42, 0.95)
+    end
+    if sideFrame.repPlanGoalBtn then
+        sideFrame.repPlanGoalBtn:SetText(isCurrGoal and "Plan Currency" or "Plan Rep Goal")
+    end
+
+    if sideFrame.repCurrencyHeader then
+        sideFrame.repCurrencyHeader:SetText("|cff00ff88" .. ((result and result.currencySectionTitle) or "Top Currency Plays") .. ":|r")
+    end
+    if sideFrame.repTurnInHeader then
+        sideFrame.repTurnInHeader:SetText("|cff00ccff" .. ((result and result.repSectionTitle) or "Top Reputation Plays") .. ":|r")
+    end
+
+    local currencyPlays = (result and (result.currencyPlays or result.crates)) or {}
+    local repPlays = (result and (result.repPlays or result.writs)) or {}
+    local fmt = PF.Formatter.FormatMoneyColored or PF.Formatter.FormatMoney
+
+    for i = 1, REP_TOP_ROWS do
+        local btn = repCurrencyButtons[i]
+        local play = currencyPlays[i]
+        if play then
+            btn._repPlay = play
+            btn._needsAHScan = false
+            btn:Show()
+            local rewardLabel = play.currencyName or "Favor"
+            if btn.mainText then
+                btn.mainText:SetText(string.format("#%d %s  |cff00ff88+%d %s|r", i, play.crateName or play.playTitle or "Crate", play.favorReward or play.rewardAmount or 0, rewardLabel))
+            end
+            if btn.subText then
+                if play.bestFill then
+                    btn.subText:SetText(string.format(
+                        "   Fill: %dx %s (%s)  |  Crate: %s",
+                        play.bestFill.quantity or 1,
+                        play.bestFill.name or "?",
+                        fmt(play.fillCost, true),
+                        fmt(play.crateCost, true)
+                    ))
+                else
+                    btn.subText:SetText("   " .. (play.subtitle or "Standard Turn-In"))
+                end
+            end
+            if btn.subText2 then
+                btn.subText2:SetText(string.format(
+                    "   |cff00ff88%s/ea|r (%.1f/g)  |  Total: %s  —  |cff88ccffClick for list|r",
+                    fmt(play.costPerFavorRounded or play.costPerUnitRounded or play.costPerUnit, true),
+                    play.favorPerGold or play.rewardPerGold or 0,
+                    fmt(play.totalCost, true)
+                ))
+            end
+        else
+            btn._repPlay = nil
+            btn._needsAHScan = (dataStatus ~= "FRESH")
+            if i == 1 then
+                btn:Show()
+                if btn.mainText then
+                    btn.mainText:SetText(dataStatus ~= "FRESH" and "|cffffcc00AH Scan Needed for Crate Prices|r" or "|cffaaaaaaNo priced currency plays in current AH scan.|r")
+                end
+                if btn.subText then btn.subText:SetText("Run a PCF or Auctionator scan at the AH, then click Recalculate.") end
+                if btn.subText2 then btn.subText2:SetText("") end
+            else
+                btn:Hide()
+            end
+        end
+    end
+
+    for i = 1, REP_TOP_ROWS do
+        local btn = repTurnInButtons[i]
+        local play = repPlays[i]
+        if play then
+            btn._repPlay = play
+            btn._needsAHScan = false
+            btn:Show()
+            local skillTag = play.givesSkillUp and " |cff00ff00[+Skill]|r" or ""
+            if btn.mainText then
+                btn.mainText:SetText(string.format("#%d %s  |cff00ccff+%d Rep|r%s", i, play.writName or play.playTitle or "Writ", play.repReward or play.rewardAmount or 0, skillTag))
+            end
+            if btn.subText then
+                if play.targetItemName then
+                    local method = (play.acquireMethod == "CRAFT") and "|cff00ff88Craft|r" or "|cffffcc00Buy|r"
+                    btn.subText:SetText(string.format(
+                        "   %s %dx %s (%s)  |  Writ: %s",
+                        method, play.quantity or 1, play.targetItemName,
+                        fmt(play.itemCost, true), fmt(play.writCost, true)
+                    ))
+                else
+                    btn.subText:SetText("   " .. (play.subtitle or "Reputation Turn-In"))
+                end
+            end
+            if btn.subText2 then
+                btn.subText2:SetText(string.format(
+                    "   |cff00ccff%s/Rep|r (%.1f Rep/g)  |  Total: %s  —  |cff88ccffClick for list|r",
+                    fmt(play.costPerRepRounded or play.costPerUnitRounded or play.costPerUnit, true),
+                    play.repPerGold or play.rewardPerGold or 0,
+                    fmt(play.totalCost, true)
+                ))
+            end
+        else
+            btn._repPlay = nil
+            btn._needsAHScan = (dataStatus ~= "FRESH")
+            if i == 1 then
+                btn:Show()
+                if btn.mainText then
+                    btn.mainText:SetText(dataStatus ~= "FRESH" and "|cffffcc00AH Scan Needed for Writ Prices|r" or "|cffaaaaaaNo priced reputation plays in current AH scan.|r")
+                end
+                if btn.subText then btn.subText:SetText("Run a PCF or Auctionator scan at the AH, then click Recalculate.") end
+                if btn.subText2 then btn.subText2:SetText("") end
+            else
+                btn:Hide()
+            end
+        end
+    end
+end
+
+local function RefreshTabsAndPanels()
+    if not sideFrame then return end
+    local isProfit = (activeSideTab == "PROFIT")
+    local isLeveling = (activeSideTab == "LEVELING")
+    local isRep = (activeSideTab == "REPUTATION")
+
+    if sideFrame.tabProfitBtn then
+        local txt = isProfit and "|cff00ff88Profit Plays|r" or "|cffaaaaaaProfit Plays|r"
+        if sideFrame.tabProfitBtn.SetText then sideFrame.tabProfitBtn:SetText(txt) end
+        if sideFrame.tabProfitBtn.labelText then sideFrame.tabProfitBtn.labelText:SetText(txt) end
+        SetBtnBgColor(sideFrame.tabProfitBtn, isProfit and 0.08 or 0.14, isProfit and 0.34 or 0.16, isProfit and 0.22 or 0.20, 0.95)
+    end
+    if sideFrame.tabLevelingBtn then
+        local txt = isLeveling and "|cff00ccffLeveling|r" or "|cffaaaaaaLeveling|r"
+        if sideFrame.tabLevelingBtn.SetText then sideFrame.tabLevelingBtn:SetText(txt) end
+        if sideFrame.tabLevelingBtn.labelText then sideFrame.tabLevelingBtn.labelText:SetText(txt) end
+        SetBtnBgColor(sideFrame.tabLevelingBtn, isLeveling and 0.08 or 0.14, isLeveling and 0.28 or 0.16, isLeveling and 0.42 or 0.20, 0.95)
+    end
+    if sideFrame.tabRepBtn then
+        local txt = isRep and "|cffffd100Rep / Currency|r" or "|cffaaaaaaRep / Currency|r"
+        if sideFrame.tabRepBtn.SetText then sideFrame.tabRepBtn:SetText(txt) end
+        if sideFrame.tabRepBtn.labelText then sideFrame.tabRepBtn.labelText:SetText(txt) end
+        SetBtnBgColor(sideFrame.tabRepBtn, isRep and 0.34 or 0.14, isRep and 0.24 or 0.16, isRep and 0.08 or 0.20, 0.95)
+    end
+
+    if sideFrame.profitPanel then
+        if isProfit then sideFrame.profitPanel:Show() else sideFrame.profitPanel:Hide() end
+    end
+    if sideFrame.levelingPanel then
+        if isLeveling then sideFrame.levelingPanel:Show() else sideFrame.levelingPanel:Hide() end
+    end
+    if sideFrame.reputationPanel then
+        if isRep then sideFrame.reputationPanel:Show() else sideFrame.reputationPanel:Hide() end
+    end
+
+    if isLeveling then
+        RefreshLevelingRows()
+    elseif isRep then
+        RefreshReputationRows()
+    end
+end
+
+function PF.SideWindow.RefreshIfShown()
+    if sideFrame and (not sideFrame.IsShown or sideFrame:IsShown()) then
+        PF.SideWindow.Refresh()
+    end
+end
+
 function PF.SideWindow.Refresh()
     local frame = EnsureSideWindow()
     HookPCFScanButtonIfAvailable()
@@ -1722,6 +2985,7 @@ function PF.SideWindow.Refresh()
         end
     end
     PF.SideWindow.RefreshRows()
+    RefreshTabsAndPanels()
     if onboardingFrame and (not onboardingFrame.IsShown or onboardingFrame:IsShown()) then
         PF.SideWindow.RefreshOnboardingPopup()
     end

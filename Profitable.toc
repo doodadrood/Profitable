@@ -15,10 +15,13 @@ Utils/Formatter.lua
 Data/VendorDatabase.lua
 Data/DisenchantDatabase.lua
 Data/RecipeDatabase.lua
+Data/ReputationDatabase.lua
 Modules/RecipeScanner.lua
 Modules/MarketFeed.lua
 Modules/AuctionatorSource.lua
 Modules/OpportunityEngine.lua
+Modules/LevelingEngine.lua
+Modules/ReputationEngine.lua
 Modules/AHVerifier.lua
 UI/DetailWindow.lua
 UI/SideWindow.lua

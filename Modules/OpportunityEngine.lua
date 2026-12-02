@@ -1481,6 +1481,27 @@ function PF.OpportunityEngine.SelectTopAndHonorableMentions(allEvaluated, limitO
     end
     local topLimit = limitOverride or ((Profitable_DB and Profitable_DB.settings and Profitable_DB.settings.topCount) or 5)
     local isSnoozed = PF.IsPlaySnoozed
+    local skillUpsOnly = (Profitable_DB and Profitable_DB.settings and Profitable_DB.settings.profitSkillUpsOnly == true)
+
+    local function AnnotateSkillUp(opp)
+        if not opp or opp._skillUpChecked then return opp and opp.skillUpDifficulty end
+        opp._skillUpChecked = true
+        local isCraft = (opp.actionType == "CRAFT_AH" or opp.actionType == "CRAFT_VENDOR" or opp.actionType == "CRAFT_DE")
+        if isCraft and PF.RecipeScanner and PF.RecipeScanner.GetLiveSkillUpDifficultyForItem then
+            local rec = opp.recipe
+            local diff = PF.RecipeScanner.GetLiveSkillUpDifficultyForItem(
+                opp.itemId,
+                opp.profession or (rec and rec.profession),
+                rec and rec.recipeId
+            )
+            opp.skillUpDifficulty = diff
+            opp.givesSkillUp = (diff ~= nil)
+        else
+            opp.skillUpDifficulty = nil
+            opp.givesSkillUp = false
+        end
+        return opp.skillUpDifficulty
+    end
 
     local results = {}
     local usedEndResultKeys = {}
@@ -1488,10 +1509,12 @@ function PF.OpportunityEngine.SelectTopAndHonorableMentions(allEvaluated, limitO
 
     for _, opp in ipairs(allEvaluated or {}) do
         local key = opp.endResultKey or opp.id
-        if not (isSnoozed and isSnoozed(opp)) and not usedEndResultKeys[key] and #results < topLimit then
+        local passesSkillFilter = (not skillUpsOnly) or (AnnotateSkillUp(opp) ~= nil)
+        if passesSkillFilter and not (isSnoozed and isSnoozed(opp)) and not usedEndResultKeys[key] and #results < topLimit then
             usedEndResultKeys[key] = true
             usedPlayIds[opp.id] = true
             opp.rank = #results + 1
+            AnnotateSkillUp(opp)
             if not opp._inventoryComputed then
                 PF.OpportunityEngine.ComputeLiveInventoryState(opp)
             end

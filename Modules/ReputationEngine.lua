@@ -1,0 +1,1130 @@
+local PF = _G.PF or {}
+_G.PF = PF
+_G.Profitable = PF
+
+PF.ReputationEngine = {}
+PF.SupplyEngine = PF.ReputationEngine
+
+local EPSILON = 1e-9
+
+-- ============================================================================
+-- 1. Item Pricing & Order-Book Helpers
+-- ============================================================================
+
+local function GetOrderBookForItem(itemId, customOrderBooks)
+    if type(customOrderBooks) == "table" and customOrderBooks[itemId] ~= nil then
+        local custom = customOrderBooks[itemId]
+        if type(custom) == "table" and custom.listings then
+            return custom.listings, (custom.unavailable == true), true
+        elseif type(custom) == "table" then
+            return custom, (#custom == 0), true
+        end
+    end
+
+    local ob = Profitable_DB and Profitable_DB.orderBookCache and Profitable_DB.orderBookCache[itemId]
+    if type(ob) == "table" then
+        local now = (_G.time and _G.time()) or 0
+        if (now - (ob.timestamp or 0)) <= 600 then
+            return ob.listings or {}, (ob.unavailable == true), true
+        end
+    end
+
+    return nil, false, false
+end
+
+local function ResolveItemBundleCost(itemId, qty, options)
+    if not itemId or itemId <= 0 then return nil end
+    qty = math.max(1, math.floor(tonumber(qty) or 1))
+    options = options or {}
+
+    local useVendor = options.includeVendorArbitrage
+    if useVendor == nil then
+        useVendor = (not Profitable_DB or not Profitable_DB.settings or Profitable_DB.settings.includeVendorArbitrage ~= false)
+    end
+
+    if useVendor and PF.VendorDatabase and PF.VendorDatabase.GetVendorBuyPrice then
+        local vPrice, vMeta = PF.VendorDatabase.GetVendorBuyPrice(itemId)
+        if vPrice and vPrice > 0 then
+            return {
+                totalCost = vPrice * qty,
+                avgUnitPrice = vPrice,
+                minUnitPrice = vPrice,
+                maxUnitPrice = vPrice,
+                source = "Vendor",
+                vendorHint = (vMeta and vMeta.vendor) or "Trade Vendor",
+                verified = true,
+            }
+        end
+    end
+
+    local customOB = options.customOrderBooks
+    local listings, unavailable, isOrderBook = GetOrderBookForItem(itemId, customOB)
+    if isOrderBook then
+        if unavailable or not listings or #listings == 0 then
+            return nil
+        end
+        local walked = PF.LevelingEngine.WalkOrderBook(listings, qty)
+        if walked.filledQty < qty or walked.totalCost <= 0 then
+            return nil
+        end
+        return {
+            totalCost = walked.totalCost,
+            avgUnitPrice = walked.avgUnitPrice,
+            minUnitPrice = walked.minUnitPrice,
+            maxUnitPrice = walked.maxUnitPrice,
+            source = "AH",
+            verified = true,
+        }
+    end
+
+    local unitPrice = PF.LevelingEngine and PF.LevelingEngine.ResolveAHUnitPrice
+        and PF.LevelingEngine.ResolveAHUnitPrice(itemId, customOB)
+    if not unitPrice or unitPrice <= 0 then
+        return nil
+    end
+
+    return {
+        totalCost = unitPrice * qty,
+        avgUnitPrice = unitPrice,
+        minUnitPrice = unitPrice,
+        maxUnitPrice = unitPrice,
+        source = "AH",
+        verified = false,
+    }
+end
+
+local function BuildShoppingRow(itemId, fallbackName, quantity, costInfo, quality)
+    local meta = PF.VendorDatabase and PF.VendorDatabase.GetItemMetadata
+        and PF.VendorDatabase.GetItemMetadata(itemId, nil, true)
+    local name = (meta and meta.name) or fallbackName or ("Item #" .. tostring(itemId))
+    local q = quality or (meta and meta.quality) or 1
+    local link = (PF.Formatter and PF.Formatter.BuildItemLink and PF.Formatter.BuildItemLink(itemId, name, q, meta and meta.link))
+        or ("[" .. name .. "]")
+    local icon = (PF.Formatter and PF.Formatter.GetItemIcon and PF.Formatter.GetItemIcon(itemId))
+        or (meta and meta.texture)
+        or "Interface\\Icons\\INV_Misc_QuestionMark"
+
+    return {
+        itemId = itemId,
+        name = name,
+        link = link,
+        icon = icon,
+        totalQuantity = quantity,
+        totalCost = costInfo.totalCost,
+        avgUnitPrice = costInfo.avgUnitPrice,
+        minUnitPrice = costInfo.minUnitPrice,
+        maxUnitPrice = costInfo.maxUnitPrice,
+        source = costInfo.source or "AH",
+        vendorHint = costInfo.vendorHint,
+        verified = costInfo.verified == true,
+    }
+end
+
+-- ============================================================================
+-- 2. Item Name Index & Known Recipe Lookup (for Dynamic Writ Discovery & Craft Cost)
+-- ============================================================================
+
+local function BuildItemNameIndex()
+    local byNameLower = {}
+    local writItems = {}
+
+    local function register(itemId, name, itemLevel)
+        if type(itemId) ~= "number" or itemId <= 0 or type(name) ~= "string" or name == "" then
+            return
+        end
+        local lower = name:lower()
+        if not byNameLower[lower] then
+            byNameLower[lower] = { itemId = itemId, name = name, itemLevel = itemLevel }
+        end
+        local target = name:match("^Craftsman's Writ:%s*(.+)$")
+        if target and target ~= "" then
+            writItems[itemId] = {
+                writItemId = itemId,
+                writName = name,
+                targetItemName = target,
+                itemLevel = itemLevel,
+            }
+        end
+    end
+
+    if Profitable_DB and type(Profitable_DB.itemCache) == "table" then
+        for id, info in pairs(Profitable_DB.itemCache) do
+            if type(info) == "table" and type(info.name) == "string" then
+                register(tonumber(id), info.name, info.itemLevel)
+            end
+        end
+    end
+
+    if _G.PCF_DB and type(_G.PCF_DB.history) == "table" then
+        for id, entry in pairs(_G.PCF_DB.history) do
+            local numId = tonumber(id)
+            if numId and numId > 0 and type(entry) == "table" then
+                local name = entry.name
+                local ilvl = entry.itemLevel
+                if not name and _G.GetItemInfo then
+                    local ok, n, _, _, lv = pcall(_G.GetItemInfo, numId)
+                    if ok and type(n) == "string" then
+                        name = n
+                        ilvl = lv
+                    end
+                end
+                if name then
+                    register(numId, name, ilvl)
+                end
+            end
+        end
+    end
+
+    return byNameLower, writItems
+end
+
+local function FindKnownRecipeForOutput(outputItemId)
+    if not outputItemId or outputItemId <= 0 then return nil end
+    if not Profitable_DB or type(Profitable_DB.charRecipes) ~= "table" then return nil end
+    local charKey = PF.GetCharacterKey and PF.GetCharacterKey()
+    local bucket = charKey and Profitable_DB.charRecipes[charKey]
+    if type(bucket) ~= "table" then return nil end
+
+    for _, recipe in pairs(bucket) do
+        if type(recipe) == "table" and recipe.learned ~= false and recipe.outputItemId == outputItemId then
+            local norm = PF.RecipeDatabase.NormalizeReagents(recipe.reagents)
+            if #norm > 0 then
+                return recipe
+            end
+        end
+    end
+    return nil
+end
+
+local function EvaluateCraftCostForItem(targetItemId, neededQty, recipeOverride, options)
+    local recipe = recipeOverride or FindKnownRecipeForOutput(targetItemId)
+    if type(recipe) ~= "table" then
+        return nil
+    end
+    local normReagents = PF.RecipeDatabase.NormalizeReagents(recipe.reagents)
+    if #normReagents == 0 then
+        return nil
+    end
+
+    local perCraftMade = math.max(1, math.floor(tonumber(recipe.minMade or recipe.outputQty or recipe.avgMade) or 1))
+    local craftsNeeded = math.ceil(neededQty / perCraftMade)
+    local totalCost = 0
+    local rows = {}
+    local allVerified = true
+
+    for _, r in ipairs(normReagents) do
+        local rQty = math.max(1, math.floor(tonumber(r.count) or 1)) * craftsNeeded
+        local cInfo = ResolveItemBundleCost(r.itemId, rQty, options)
+        if not cInfo then
+            return nil
+        end
+        totalCost = totalCost + cInfo.totalCost
+        if not cInfo.verified then
+            allVerified = false
+        end
+        table.insert(rows, BuildShoppingRow(r.itemId, r.name, rQty, cInfo, 1))
+    end
+
+    local skillDiff = PF.RecipeScanner and PF.RecipeScanner.GetLiveSkillUpDifficultyForItem
+        and PF.RecipeScanner.GetLiveSkillUpDifficultyForItem(targetItemId, recipe.profession, recipe.recipeId) or nil
+
+    return {
+        totalCost = totalCost,
+        craftsNeeded = craftsNeeded,
+        shoppingRows = rows,
+        verified = allVerified,
+        recipeName = recipe.name,
+        recipe = recipe,
+        skillUpDifficulty = skillDiff,
+    }
+end
+
+-- ============================================================================
+-- 3. Waylaid Crate Evaluation (Currency: Merchant's Favor per Cost)
+-- ============================================================================
+
+function PF.ReputationEngine.EvaluateWaylaidCrate(crate, options)
+    if type(crate) ~= "table" or not crate.itemId or not crate.favorReward or crate.favorReward <= 0 then
+        return nil
+    end
+    options = options or {}
+
+    if type(options.maxPlayerLevel) == "number" and (crate.reqLevel or 1) > options.maxPlayerLevel then
+        return nil
+    end
+
+    local crateCostInfo = ResolveItemBundleCost(crate.itemId, 1, options)
+    if not crateCostInfo then
+        return nil
+    end
+
+    local evaluatedFills = {}
+    for _, fill in ipairs(crate.fillOptions or {}) do
+        local fillQty = math.max(1, math.floor(tonumber(fill.quantity) or 1))
+        local fillCostInfo = ResolveItemBundleCost(fill.itemId, fillQty, options)
+        if fillCostInfo then
+            table.insert(evaluatedFills, {
+                itemId = fill.itemId,
+                name = fill.name,
+                quantity = fillQty,
+                unitPrice = fillCostInfo.avgUnitPrice,
+                minUnitPrice = fillCostInfo.minUnitPrice,
+                maxUnitPrice = fillCostInfo.maxUnitPrice,
+                totalCost = fillCostInfo.totalCost,
+                source = fillCostInfo.source,
+                vendorHint = fillCostInfo.vendorHint,
+                verified = fillCostInfo.verified,
+                costInfo = fillCostInfo,
+            })
+        end
+    end
+
+    if #evaluatedFills == 0 then
+        return nil
+    end
+
+    table.sort(evaluatedFills, function(a, b)
+        if a.totalCost ~= b.totalCost then
+            return a.totalCost < b.totalCost
+        end
+        return (a.itemId or 0) < (b.itemId or 0)
+    end)
+
+    local bestFill = evaluatedFills[1]
+    local totalCost = crateCostInfo.totalCost + bestFill.totalCost
+    if totalCost <= 0 then
+        return nil
+    end
+
+    local budgetCap = tonumber(options.budgetCopper) or 0
+    if budgetCap > 0 and totalCost > budgetCap then
+        return nil
+    end
+
+    local favorReward = crate.favorReward
+    local costPerFavor = totalCost / favorReward
+    local costPerFavorRounded = math.floor(costPerFavor + 0.5)
+    local favorPerGold = (favorReward * 10000) / totalCost
+    local silverPayout = crate.silverPayout or 0
+    local netCostAfterSilver = math.max(0, totalCost - silverPayout)
+
+    local crateRow = BuildShoppingRow(crate.itemId, crate.name, 1, crateCostInfo, crate.quality or 1)
+    local fillRow = BuildShoppingRow(bestFill.itemId, bestFill.name, bestFill.quantity, bestFill.costInfo, 1)
+    local shoppingList = { crateRow, fillRow }
+
+    local factionInfo = PF.ReputationDatabase.GetPlayerFactionInfo(options.faction)
+
+    local play = {
+        playKind = "REPUTATION",
+        isReputationPlay = true,
+        isSupplyPlay = true,
+        providerId = "SUPPLY_FACTION",
+        providerName = factionInfo.name,
+        rewardKind = "CURRENCY",
+        supplyKind = "CRATE",
+        currencyName = PF.ReputationDatabase.CURRENCY_NAME,
+        faction = factionInfo,
+        itemId = crate.itemId,
+        crateName = crate.name,
+        playTitle = crate.name,
+        outputLink = crateRow.link,
+        recipeName = crate.name,
+        tier = crate.tier,
+        category = crate.category,
+        quality = crate.quality or 1,
+        reqLevel = crate.reqLevel or 10,
+        favorReward = favorReward,
+        rewardAmount = favorReward,
+        silverPayout = silverPayout,
+        crateCost = crateCostInfo.totalCost,
+        fillCost = bestFill.totalCost,
+        totalCost = totalCost,
+        grossMatCost = totalCost,
+        netCost = totalCost,
+        netCostAfterSilver = netCostAfterSilver,
+        costPerFavor = costPerFavor,
+        costPerFavorRounded = costPerFavorRounded,
+        costPerUnit = costPerFavor,
+        costPerUnitRounded = costPerFavorRounded,
+        favorPerGold = favorPerGold,
+        rewardPerGold = favorPerGold,
+        bestFill = bestFill,
+        allFillOptions = evaluatedFills,
+        verified = (crateCostInfo.verified == true and bestFill.verified == true),
+        shoppingList = shoppingList,
+    }
+    PF.LevelingEngine.ComputeLiveInventoryState(play)
+    return play
+end
+
+function PF.ReputationEngine.FindTopWaylaidCrates(options)
+    options = options or {}
+    local topCount = math.max(1, math.floor(tonumber(options.topCount) or 2))
+    local crates = options.crates or (PF.ReputationDatabase and PF.ReputationDatabase.GetWaylaidCrates()) or {}
+
+    local results = {}
+    for _, crate in ipairs(crates) do
+        local evaluated = PF.ReputationEngine.EvaluateWaylaidCrate(crate, options)
+        if evaluated then
+            table.insert(results, evaluated)
+        end
+    end
+
+    table.sort(results, function(a, b)
+        if math.abs(a.costPerFavor - b.costPerFavor) > EPSILON then
+            return a.costPerFavor < b.costPerFavor
+        end
+        if a.favorReward ~= b.favorReward then
+            return a.favorReward > b.favorReward
+        end
+        if a.totalCost ~= b.totalCost then
+            return a.totalCost < b.totalCost
+        end
+        return (a.itemId or 0) < (b.itemId or 0)
+    end)
+
+    local top = {}
+    for i = 1, math.min(topCount, #results) do
+        results[i].rank = i
+        table.insert(top, results[i])
+    end
+    return top, #results
+end
+
+-- ============================================================================
+-- 4. Craftsman's Writ Evaluation (Reputation per Cost)
+-- ============================================================================
+
+function PF.ReputationEngine.EvaluateCraftsmanWrit(writ, options)
+    if type(writ) ~= "table" or not writ.writItemId or not writ.repReward or writ.repReward <= 0 then
+        return nil
+    end
+    options = options or {}
+
+    if type(options.maxPlayerLevel) == "number" and (writ.reqLevel or 1) > options.maxPlayerLevel then
+        return nil
+    end
+
+    local writCostInfo = ResolveItemBundleCost(writ.writItemId, 1, options)
+    if not writCostInfo then
+        return nil
+    end
+
+    local qty = math.max(1, math.floor(tonumber(writ.quantity) or 1))
+    local ahItemCostInfo = writ.targetItemId and ResolveItemBundleCost(writ.targetItemId, qty, options) or nil
+    local craftCostInfo = nil
+    if options.allowCrafting ~= false then
+        craftCostInfo = EvaluateCraftCostForItem(writ.targetItemId, qty, writ.recipe, options)
+    end
+
+    local acquireMethod = nil
+    local itemCost = nil
+    local itemShoppingRows = nil
+    local itemVerified = false
+    local skillUpDiff = nil
+    local craftRecipe = nil
+
+    if ahItemCostInfo and craftCostInfo then
+        if craftCostInfo.totalCost < ahItemCostInfo.totalCost then
+            acquireMethod = "CRAFT"
+            itemCost = craftCostInfo.totalCost
+            itemShoppingRows = craftCostInfo.shoppingRows
+            itemVerified = craftCostInfo.verified
+            skillUpDiff = craftCostInfo.skillUpDifficulty
+            craftRecipe = craftCostInfo.recipe
+        else
+            acquireMethod = "BUY"
+            itemCost = ahItemCostInfo.totalCost
+            itemShoppingRows = { BuildShoppingRow(writ.targetItemId, writ.targetItemName, qty, ahItemCostInfo, 2) }
+            itemVerified = ahItemCostInfo.verified
+        end
+    elseif ahItemCostInfo then
+        acquireMethod = "BUY"
+        itemCost = ahItemCostInfo.totalCost
+        itemShoppingRows = { BuildShoppingRow(writ.targetItemId, writ.targetItemName, qty, ahItemCostInfo, 2) }
+        itemVerified = ahItemCostInfo.verified
+    elseif craftCostInfo then
+        acquireMethod = "CRAFT"
+        itemCost = craftCostInfo.totalCost
+        itemShoppingRows = craftCostInfo.shoppingRows
+        itemVerified = craftCostInfo.verified
+        skillUpDiff = craftCostInfo.skillUpDifficulty
+        craftRecipe = craftCostInfo.recipe
+    else
+        return nil
+    end
+
+    local totalCost = writCostInfo.totalCost + itemCost
+    if totalCost <= 0 then
+        return nil
+    end
+
+    local budgetCap = tonumber(options.budgetCopper) or 0
+    if budgetCap > 0 and totalCost > budgetCap then
+        return nil
+    end
+
+    local repReward = writ.repReward
+    local costPerRep = totalCost / repReward
+    local costPerRepRounded = math.floor(costPerRep + 0.5)
+    local repPerGold = (repReward * 10000) / totalCost
+
+    local writRow = BuildShoppingRow(writ.writItemId, writ.writName, 1, writCostInfo, 3)
+    local shoppingList = { writRow }
+    for _, row in ipairs(itemShoppingRows) do
+        table.insert(shoppingList, row)
+    end
+
+    local factionInfo = PF.ReputationDatabase.GetPlayerFactionInfo(options.faction)
+
+    local play = {
+        playKind = "REPUTATION",
+        isReputationPlay = true,
+        isSupplyPlay = true,
+        providerId = "SUPPLY_FACTION",
+        providerName = factionInfo.name,
+        rewardKind = "REPUTATION",
+        supplyKind = "WRIT",
+        faction = factionInfo,
+        writItemId = writ.writItemId,
+        itemId = writ.writItemId,
+        writName = writ.writName,
+        playTitle = writ.writName,
+        outputLink = writRow.link,
+        recipeName = writ.writName,
+        recipe = craftRecipe,
+        targetItemId = writ.targetItemId,
+        targetItemName = writ.targetItemName,
+        quantity = qty,
+        profession = writ.profession,
+        tier = writ.tier,
+        reqLevel = writ.reqLevel or 10,
+        repReward = repReward,
+        rewardAmount = repReward,
+        writCost = writCostInfo.totalCost,
+        itemCost = itemCost,
+        ahItemCost = ahItemCostInfo and ahItemCostInfo.totalCost or nil,
+        craftItemCost = craftCostInfo and craftCostInfo.totalCost or nil,
+        acquireMethod = acquireMethod,
+        givesSkillUp = (skillUpDiff ~= nil),
+        skillUpDifficulty = skillUpDiff,
+        totalCost = totalCost,
+        grossMatCost = totalCost,
+        netCost = totalCost,
+        costPerRep = costPerRep,
+        costPerRepRounded = costPerRepRounded,
+        costPerUnit = costPerRep,
+        costPerUnitRounded = costPerRepRounded,
+        repPerGold = repPerGold,
+        rewardPerGold = repPerGold,
+        verified = (writCostInfo.verified == true and itemVerified == true),
+        shoppingList = shoppingList,
+    }
+    PF.LevelingEngine.ComputeLiveInventoryState(play)
+    return play
+end
+
+function PF.ReputationEngine.CollectCandidateWrits(options)
+    options = options or {}
+    if type(options.writs) == "table" then
+        return options.writs
+    end
+
+    local byNameLower, scannedWrits = BuildItemNameIndex()
+    local candidates = {}
+    local seenWritId = {}
+
+    local curated = (PF.ReputationDatabase and PF.ReputationDatabase.GetCraftsmanWrits()) or {}
+    for _, w in ipairs(curated) do
+        local resolvedWritId = w.writItemId
+        if not resolvedWritId and type(w.writName) == "string" then
+            local match = byNameLower[w.writName:lower()]
+            if match then
+                resolvedWritId = match.itemId
+            end
+        end
+        if resolvedWritId and not seenWritId[resolvedWritId] then
+            seenWritId[resolvedWritId] = true
+            local copy = {}
+            for k, v in pairs(w) do copy[k] = v end
+            copy.writItemId = resolvedWritId
+            table.insert(candidates, copy)
+        end
+    end
+
+    for writId, discovered in pairs(scannedWrits) do
+        if not seenWritId[writId] then
+            local curatedByTarget = PF.ReputationDatabase.GetCraftsmanWritByTargetName(discovered.targetItemName)
+            local targetMatch = byNameLower[discovered.targetItemName:lower()]
+            local targetItemId = (curatedByTarget and curatedByTarget.targetItemId) or (targetMatch and targetMatch.itemId)
+            if targetItemId then
+                local tier, repReward, reqLevel
+                if curatedByTarget then
+                    tier = curatedByTarget.tier
+                    repReward = curatedByTarget.repReward
+                    reqLevel = curatedByTarget.reqLevel
+                else
+                    local targetIlvl = targetMatch and targetMatch.itemLevel or discovered.itemLevel
+                    tier, repReward, reqLevel = PF.ReputationDatabase.InferWritTierAndRep(targetIlvl, writId)
+                end
+                seenWritId[writId] = true
+                table.insert(candidates, {
+                    writItemId = writId,
+                    writName = discovered.writName,
+                    tier = tier,
+                    repReward = repReward,
+                    reqLevel = reqLevel,
+                    targetItemId = targetItemId,
+                    targetItemName = discovered.targetItemName,
+                    quantity = (curatedByTarget and curatedByTarget.quantity) or 1,
+                    profession = curatedByTarget and curatedByTarget.profession or nil,
+                    discovered = true,
+                })
+            end
+        end
+    end
+
+    return candidates
+end
+
+function PF.ReputationEngine.FindTopCraftsmanWrits(options)
+    options = options or {}
+    local topCount = math.max(1, math.floor(tonumber(options.topCount) or 2))
+    local candidates = PF.ReputationEngine.CollectCandidateWrits(options)
+
+    local results = {}
+    for _, writ in ipairs(candidates) do
+        local evaluated = PF.ReputationEngine.EvaluateCraftsmanWrit(writ, options)
+        if evaluated then
+            table.insert(results, evaluated)
+        end
+    end
+
+    table.sort(results, function(a, b)
+        if math.abs(a.costPerRep - b.costPerRep) > EPSILON then
+            return a.costPerRep < b.costPerRep
+        end
+        if a.repReward ~= b.repReward then
+            return a.repReward > b.repReward
+        end
+        if a.totalCost ~= b.totalCost then
+            return a.totalCost < b.totalCost
+        end
+        return (a.writItemId or 0) < (b.writItemId or 0)
+    end)
+
+    local top = {}
+    for i = 1, math.min(topCount, #results) do
+        results[i].rank = i
+        table.insert(top, results[i])
+    end
+    return top, #results
+end
+
+-- ============================================================================
+-- 5. Generic Extensible Provider Turn-In Evaluator
+--    Evaluates any custom registered provider with declarative `turnIns` rules.
+-- ============================================================================
+
+function PF.ReputationEngine.EvaluateGenericTurnIn(provider, rule, options)
+    if type(provider) ~= "table" or type(rule) ~= "table" then return nil end
+    options = options or {}
+
+    local rewardAmount = tonumber(rule.rewardAmount or rule.repReward or rule.currencyReward) or 0
+    if rewardAmount <= 0 then return nil end
+    if type(options.maxPlayerLevel) == "number" and (rule.reqLevel or 1) > options.maxPlayerLevel then
+        return nil
+    end
+
+    local shoppingList = {}
+    local totalCost = 0
+    local allVerified = true
+    local bestOptionLabel = nil
+
+    if type(rule.items) == "table" and #rule.items > 0 then
+        -- FIXED_BUNDLE: requires all listed items
+        for _, req in ipairs(rule.items) do
+            local qty = math.max(1, math.floor(tonumber(req.quantity or req.count) or 1))
+            local ahInfo = ResolveItemBundleCost(req.itemId, qty, options)
+            local craftInfo = (options.allowCrafting ~= false and req.allowCraft ~= false)
+                and EvaluateCraftCostForItem(req.itemId, qty, req.recipe, options) or nil
+
+            if craftInfo and (not ahInfo or craftInfo.totalCost < ahInfo.totalCost) then
+                totalCost = totalCost + craftInfo.totalCost
+                if not craftInfo.verified then allVerified = false end
+                for _, row in ipairs(craftInfo.shoppingRows) do
+                    table.insert(shoppingList, row)
+                end
+            elseif ahInfo then
+                totalCost = totalCost + ahInfo.totalCost
+                if not ahInfo.verified then allVerified = false end
+                table.insert(shoppingList, BuildShoppingRow(req.itemId, req.name, qty, ahInfo, req.quality or 1))
+            else
+                return nil
+            end
+        end
+    elseif type(rule.choiceOptions) == "table" and #rule.choiceOptions > 0 then
+        -- CHOICE_BUNDLE: pick cheapest option
+        local best = nil
+        for _, opt in ipairs(rule.choiceOptions) do
+            local qty = math.max(1, math.floor(tonumber(opt.quantity or opt.count) or 1))
+            local costInfo = ResolveItemBundleCost(opt.itemId, qty, options)
+            if costInfo and (not best or costInfo.totalCost < best.costInfo.totalCost) then
+                best = { opt = opt, qty = qty, costInfo = costInfo }
+            end
+        end
+        if not best then return nil end
+        totalCost = best.costInfo.totalCost
+        allVerified = (best.costInfo.verified == true)
+        bestOptionLabel = string.format("%dx %s", best.qty, best.opt.name or ("Item #" .. tostring(best.opt.itemId)))
+        table.insert(shoppingList, BuildShoppingRow(best.opt.itemId, best.opt.name, best.qty, best.costInfo, best.opt.quality or 1))
+    else
+        return nil
+    end
+
+    if totalCost <= 0 then return nil end
+    local budgetCap = tonumber(options.budgetCopper) or 0
+    if budgetCap > 0 and totalCost > budgetCap then
+        return nil
+    end
+
+    local rewardKind = (rule.rewardKind or (rule.currencyReward and "CURRENCY") or "REPUTATION"):upper()
+    local costPerUnit = totalCost / rewardAmount
+    local costPerUnitRounded = math.floor(costPerUnit + 0.5)
+    local rewardPerGold = (rewardAmount * 10000) / totalCost
+    local providerName = (type(provider.getName) == "function" and provider.getName(options.faction)) or provider.name or provider.id
+    local turnInInfo = (type(provider.getTurnInInfo) == "function" and provider.getTurnInInfo(options.faction)) or {
+        name = providerName,
+        shortName = provider.shortName or providerName,
+        npc = provider.npc or "Quartermaster",
+        location = provider.location or "",
+    }
+    local leadRow = shoppingList[1]
+
+    local play = {
+        playKind = "REPUTATION",
+        isReputationPlay = true,
+        isSupplyPlay = true,
+        providerId = provider.id,
+        providerName = providerName,
+        rewardKind = rewardKind,
+        supplyKind = (rewardKind == "CURRENCY") and "CURRENCY" or "REP_TURNIN",
+        currencyName = rule.currencyName or provider.currencyName or "Currency",
+        faction = turnInInfo,
+        itemId = leadRow and leadRow.itemId or rule.itemId,
+        playTitle = rule.name or (leadRow and leadRow.name) or providerName,
+        crateName = (rewardKind == "CURRENCY") and (rule.name or providerName) or nil,
+        writName = (rewardKind == "REPUTATION") and (rule.name or providerName) or nil,
+        outputLink = leadRow and leadRow.link or string.format("|cffffd100[%s]|r", rule.name or providerName),
+        recipeName = rule.name or providerName,
+        subtitle = bestOptionLabel or rule.notes,
+        rewardAmount = rewardAmount,
+        favorReward = (rewardKind == "CURRENCY") and rewardAmount or nil,
+        repReward = (rewardKind == "REPUTATION") and rewardAmount or nil,
+        totalCost = totalCost,
+        grossMatCost = totalCost,
+        netCost = totalCost,
+        costPerUnit = costPerUnit,
+        costPerUnitRounded = costPerUnitRounded,
+        costPerFavor = (rewardKind == "CURRENCY") and costPerUnit or nil,
+        costPerFavorRounded = (rewardKind == "CURRENCY") and costPerUnitRounded or nil,
+        costPerRep = (rewardKind == "REPUTATION") and costPerUnit or nil,
+        costPerRepRounded = (rewardKind == "REPUTATION") and costPerUnitRounded or nil,
+        rewardPerGold = rewardPerGold,
+        favorPerGold = (rewardKind == "CURRENCY") and rewardPerGold or nil,
+        repPerGold = (rewardKind == "REPUTATION") and rewardPerGold or nil,
+        verified = allVerified,
+        shoppingList = shoppingList,
+    }
+    PF.LevelingEngine.ComputeLiveInventoryState(play)
+    return play
+end
+
+-- ============================================================================
+-- 6. Live Character Standing & Goal Planner
+-- ============================================================================
+
+function PF.ReputationEngine.GetCharacterStanding(factionName)
+    if type(factionName) ~= "string" or factionName == "" then return nil end
+    local targetLower = factionName:lower()
+
+    if _G.GetNumFactions and _G.GetFactionInfo then
+        local okN, num = pcall(_G.GetNumFactions)
+        if okN and type(num) == "number" and num > 0 then
+            for i = 1, num do
+                local okI, name, _, standingId, barMin, barMax, barValue = pcall(_G.GetFactionInfo, i)
+                if okI and type(name) == "string" and name:lower() == targetLower then
+                    return {
+                        name = name,
+                        standingId = standingId or 4,
+                        barMin = barMin or 0,
+                        barMax = barMax or 3000,
+                        barValue = barValue or 0,
+                        currentInStanding = (barValue or 0) - (barMin or 0),
+                        maxInStanding = (barMax or 3000) - (barMin or 0),
+                    }
+                end
+            end
+        end
+    end
+    return nil
+end
+
+-- Plans how many turn-ins of the best Reputation or Currency play reach `targetAmount`
+-- (e.g. targetAmount = 100 Merchant's Favor, or targetAmount = 1000 Reputation).
+function PF.ReputationEngine.PlanGoal(providerId, goalKind, targetAmount, options)
+    options = options or {}
+    goalKind = (goalKind or "REPUTATION"):upper()
+    targetAmount = math.max(1, math.floor(tonumber(targetAmount) or 100))
+
+    local result = PF.ReputationEngine.FindTopPlaysForProvider(providerId or "SUPPLY_FACTION", options)
+    local list = (goalKind == "CURRENCY") and (result.currencyPlays or result.crates) or (result.repPlays or result.writs)
+    local best = list and list[1]
+    if not best or not best.rewardAmount or best.rewardAmount <= 0 then
+        return nil
+    end
+
+    local turnInsNeeded = math.ceil(targetAmount / best.rewardAmount)
+    local totalReward = turnInsNeeded * best.rewardAmount
+    local totalCost = turnInsNeeded * (best.totalCost or 0)
+    local shoppingList = {}
+    for _, row in ipairs(best.shoppingList or {}) do
+        local qty = (row.totalQuantity or 1) * turnInsNeeded
+        table.insert(shoppingList, {
+            itemId = row.itemId,
+            name = row.name,
+            link = row.link,
+            icon = row.icon,
+            source = row.source,
+            vendorHint = row.vendorHint,
+            totalQuantity = qty,
+            totalCost = (row.totalCost or 0) * turnInsNeeded,
+            avgUnitPrice = row.avgUnitPrice,
+            minUnitPrice = row.minUnitPrice,
+            maxUnitPrice = row.maxUnitPrice,
+            verified = row.verified,
+        })
+    end
+
+    local plan = {
+        playKind = "REPUTATION_GOAL",
+        isReputationPlay = true,
+        isSupplyPlay = true,
+        isGoalPlan = true,
+        providerId = best.providerId,
+        providerName = best.providerName,
+        rewardKind = goalKind,
+        supplyKind = best.supplyKind,
+        currencyName = best.currencyName,
+        faction = best.faction,
+        playTitle = string.format("Goal: +%d %s (%dx %s)",
+            targetAmount,
+            (goalKind == "CURRENCY") and (best.currencyName or "Currency") or "Rep",
+            turnInsNeeded,
+            best.playTitle or best.recipeName or "Turn-In"
+        ),
+        recipeName = best.recipeName,
+        recipe = best.recipe,
+        acquireMethod = best.acquireMethod,
+        outputLink = best.outputLink,
+        basePlay = best,
+        unitRewardAmount = best.rewardAmount,
+        baseItemQuantity = best.quantity or 1,
+        quantity = (best.quantity or 1) * turnInsNeeded,
+        turnInsNeeded = turnInsNeeded,
+        defaultTurnIns = turnInsNeeded,
+        targetAmount = targetAmount,
+        totalReward = totalReward,
+        rewardAmount = totalReward,
+        totalCost = totalCost,
+        grossMatCost = totalCost,
+        netCost = totalCost,
+        shoppingList = shoppingList,
+    }
+    for idx, row in ipairs(plan.shoppingList) do
+        local baseRow = best.shoppingList and best.shoppingList[idx]
+        row.baseQuantityPerTurnIn = (baseRow and baseRow.totalQuantity) or math.max(1, math.floor((row.totalQuantity or 1) / math.max(1, turnInsNeeded)))
+    end
+    PF.LevelingEngine.ComputeLiveInventoryState(plan)
+    return plan
+end
+
+-- Dynamically rescales any Reputation / Currency play (Waylaid Crate, Craftsman's Writ,
+-- generic turn-in, or Goal Plan) to `newTurnIns` (1..999), updating shopping quantities,
+-- stepped AH/Vendor costs, total reward, and craft quantities.
+function PF.ReputationEngine.RescalePlayQuantity(play, newTurnIns, options)
+    if type(play) ~= "table" then
+        return play
+    end
+    options = options or {}
+
+    local currentTurnIns = math.max(1, math.floor(tonumber(play.turnInsNeeded) or 1))
+    if not play.defaultTurnIns then
+        play.defaultTurnIns = currentTurnIns
+    end
+    if not play.unitRewardAmount then
+        local totalR = tonumber(play.totalReward or play.rewardAmount or play.favorReward or play.repReward) or 0
+        play.unitRewardAmount = math.max(1, math.floor((totalR / currentTurnIns) + 0.5))
+    end
+    if not play.baseItemQuantity then
+        play.baseItemQuantity = math.max(1, math.floor((tonumber(play.quantity) or currentTurnIns) / currentTurnIns))
+    end
+
+    local qty = math.max(1, math.min(999, math.floor(tonumber(newTurnIns) or play.defaultTurnIns)))
+    local totalCost = 0
+    local allVerified = true
+
+    for idx, row in ipairs(play.shoppingList or {}) do
+        if not row.baseQuantityPerTurnIn then
+            row.baseQuantityPerTurnIn = math.max(1, math.floor((tonumber(row.totalQuantity) or currentTurnIns) / currentTurnIns))
+        end
+        local newRowQty = row.baseQuantityPerTurnIn * qty
+        row.totalQuantity = newRowQty
+
+        local cInfo = ResolveItemBundleCost(row.itemId, newRowQty, options)
+        if cInfo and cInfo.totalCost and cInfo.totalCost > 0 then
+            row.totalCost = cInfo.totalCost
+            row.avgUnitPrice = cInfo.avgUnitPrice
+            row.minUnitPrice = cInfo.minUnitPrice
+            row.maxUnitPrice = cInfo.maxUnitPrice
+            row.verified = (cInfo.verified == true)
+        else
+            local unit = row.avgUnitPrice or row.minUnitPrice or 0
+            row.totalCost = unit * newRowQty
+            row.verified = false
+        end
+
+        if not row.verified then
+            allVerified = false
+        end
+        totalCost = totalCost + (row.totalCost or 0)
+    end
+
+    local totalReward = play.unitRewardAmount * qty
+    play.turnInsNeeded = qty
+    play.customTurnInsOverride = (qty ~= play.defaultTurnIns) and qty or nil
+    play.quantity = play.baseItemQuantity * qty
+    play.totalReward = totalReward
+    play.rewardAmount = totalReward
+    if play.rewardKind == "CURRENCY" or play.supplyKind == "CRATE" then
+        play.favorReward = totalReward
+    else
+        play.repReward = totalReward
+    end
+    play.totalCost = totalCost
+    play.grossMatCost = totalCost
+    play.netCost = totalCost
+    play.verified = allVerified
+
+    if play.supplyKind == "CRATE" and play.shoppingList and #play.shoppingList >= 2 then
+        play.crateCost = play.shoppingList[1].totalCost or 0
+        play.fillCost = play.shoppingList[2].totalCost or 0
+        if play.bestFill then
+            play.bestFill.scaledQuantity = play.shoppingList[2].totalQuantity
+        end
+    elseif play.supplyKind == "WRIT" and play.shoppingList and #play.shoppingList >= 1 then
+        play.writCost = play.shoppingList[1].totalCost or 0
+        play.itemCost = math.max(0, totalCost - play.writCost)
+    end
+
+    if totalReward > 0 and totalCost > 0 then
+        local cpu = totalCost / totalReward
+        local cpuR = math.floor(cpu + 0.5)
+        local rpg = (totalReward * 10000) / totalCost
+        play.costPerUnit = cpu
+        play.costPerUnitRounded = cpuR
+        play.rewardPerGold = rpg
+        if play.rewardKind == "CURRENCY" or play.supplyKind == "CRATE" then
+            play.costPerFavor = cpu
+            play.costPerFavorRounded = cpuR
+            play.favorPerGold = rpg
+        else
+            play.costPerRep = cpu
+            play.costPerRepRounded = cpuR
+            play.repPerGold = rpg
+        end
+    end
+
+    if play.isGoalPlan then
+        local baseName = (play.basePlay and (play.basePlay.playTitle or play.basePlay.recipeName)) or play.recipeName or "Turn-In"
+        play.playTitle = string.format("Goal: +%d %s (%dx %s)",
+            totalReward,
+            (play.rewardKind == "CURRENCY") and (play.currencyName or "Currency") or "Rep",
+            qty,
+            baseName
+        )
+    end
+
+    PF.LevelingEngine.ComputeLiveInventoryState(play)
+    return play
+end
+
+-- ============================================================================
+-- 7. Unified Provider Entry Point
+-- ============================================================================
+
+function PF.ReputationEngine.FindTopPlaysForProvider(providerId, options)
+    options = options or {}
+    local targetId = (type(providerId) == "string" and providerId ~= "" and providerId:upper()) or "SUPPLY_FACTION"
+
+    local evalOpts = {}
+    for k, v in pairs(options) do evalOpts[k] = v end
+    if options.enforceBudget and (not options.budgetCopper or options.budgetCopper <= 0) and PF.GetEffectiveBudget then
+        local eff = PF.GetEffectiveBudget()
+        if eff and eff > 0 then
+            evalOpts.budgetCopper = eff
+        end
+    end
+
+    local currencyTopCount = options.crateTopCount or options.currencyTopCount or options.topCount or 2
+    local repTopCount = options.writTopCount or options.repTopCount or options.topCount or 2
+
+    local currencyPlays = {}
+    local repPlays = {}
+    local evaluatedCurrencyCount = 0
+    local evaluatedRepCount = 0
+    local activeProvider = nil
+    local factionInfo = PF.ReputationDatabase.GetPlayerFactionInfo(options.faction)
+
+    local providersToRun = {}
+    if targetId == "ALL" then
+        providersToRun = PF.ReputationDatabase.GetProviders(options.faction)
+    else
+        local p = PF.ReputationDatabase.GetProvider(targetId)
+        if p then
+            providersToRun = { p }
+            activeProvider = p
+        else
+            local fallback = PF.ReputationDatabase.GetProvider("SUPPLY_FACTION")
+            if fallback then
+                providersToRun = { fallback }
+                activeProvider = fallback
+            end
+        end
+    end
+
+    for _, provider in ipairs(providersToRun) do
+        if provider.kind == "SUPPLY_FACTION" then
+            local cOpts = {}
+            local wOpts = {}
+            for k, v in pairs(evalOpts) do cOpts[k] = v; wOpts[k] = v end
+            cOpts.topCount = (targetId == "ALL") and 10 or currencyTopCount
+            wOpts.topCount = (targetId == "ALL") and 10 or repTopCount
+            local topCrates, cCount = PF.ReputationEngine.FindTopWaylaidCrates(cOpts)
+            local topWrits, wCount = PF.ReputationEngine.FindTopCraftsmanWrits(wOpts)
+            evaluatedCurrencyCount = evaluatedCurrencyCount + (cCount or 0)
+            evaluatedRepCount = evaluatedRepCount + (wCount or 0)
+            for _, p in ipairs(topCrates) do table.insert(currencyPlays, p) end
+            for _, p in ipairs(topWrits) do table.insert(repPlays, p) end
+        elseif type(provider.turnIns) == "table" then
+            for _, rule in ipairs(provider.turnIns) do
+                local evaluated = PF.ReputationEngine.EvaluateGenericTurnIn(provider, rule, evalOpts)
+                if evaluated then
+                    if evaluated.rewardKind == "CURRENCY" then
+                        evaluatedCurrencyCount = evaluatedCurrencyCount + 1
+                        table.insert(currencyPlays, evaluated)
+                    else
+                        evaluatedRepCount = evaluatedRepCount + 1
+                        table.insert(repPlays, evaluated)
+                    end
+                end
+            end
+        end
+    end
+
+    table.sort(currencyPlays, function(a, b)
+        if math.abs((a.costPerUnit or math.huge) - (b.costPerUnit or math.huge)) > EPSILON then
+            return (a.costPerUnit or math.huge) < (b.costPerUnit or math.huge)
+        end
+        return (a.rewardAmount or 0) > (b.rewardAmount or 0)
+    end)
+    table.sort(repPlays, function(a, b)
+        if math.abs((a.costPerUnit or math.huge) - (b.costPerUnit or math.huge)) > EPSILON then
+            return (a.costPerUnit or math.huge) < (b.costPerUnit or math.huge)
+        end
+        return (a.rewardAmount or 0) > (b.rewardAmount or 0)
+    end)
+
+    local topCurrency = {}
+    for i = 1, math.min(currencyTopCount, #currencyPlays) do
+        currencyPlays[i].rank = i
+        table.insert(topCurrency, currencyPlays[i])
+    end
+    local topRep = {}
+    for i = 1, math.min(repTopCount, #repPlays) do
+        repPlays[i].rank = i
+        table.insert(topRep, repPlays[i])
+    end
+
+    local providerDisplayName = (activeProvider and type(activeProvider.getName) == "function" and activeProvider.getName(options.faction))
+        or (activeProvider and activeProvider.name)
+        or ((targetId == "ALL") and "All Reputations & Currencies" or factionInfo.name)
+
+    local standing = PF.ReputationEngine.GetCharacterStanding(providerDisplayName)
+
+    local result = {
+        providerId = targetId,
+        provider = activeProvider,
+        providerName = providerDisplayName,
+        faction = (activeProvider and type(activeProvider.getTurnInInfo) == "function" and activeProvider.getTurnInInfo(options.faction)) or factionInfo,
+        standing = standing,
+        currencySectionTitle = (activeProvider and activeProvider.currencySectionTitle) or "Best Currency Plays",
+        repSectionTitle = (activeProvider and activeProvider.repSectionTitle) or "Best Reputation Plays",
+        currencyPlays = topCurrency,
+        repPlays = topRep,
+        crates = topCurrency,
+        writs = topRep,
+        evaluatedCrateCount = evaluatedCurrencyCount,
+        evaluatedWritCount = evaluatedRepCount,
+        timestamp = (_G.time and _G.time()) or 0,
+    }
+
+    if Profitable_DB then
+        Profitable_DB.lastReputationPlays = result
+    end
+
+    return result
+end
+
+function PF.ReputationEngine.FindTopSupplyPlays(options)
+    return PF.ReputationEngine.FindTopPlaysForProvider("SUPPLY_FACTION", options)
+end
+
+function PF.ReputationEngine.FormatCrateSummary(rank, play)
+    if type(play) ~= "table" then return "" end
+    local fmt = PF.Formatter.FormatMoneyColored
+    local fillTxt = play.bestFill
+        and string.format("Fill: %dx %s", play.bestFill.quantity or 0, play.bestFill.name or "?")
+        or (play.subtitle or "Turn-In")
+    return string.format(
+        "#%d %s (+%d %s) | %s | %s/ea (%.1f/g) | Total: %s",
+        rank or play.rank or 1,
+        play.crateName or play.playTitle or "Currency Play",
+        play.favorReward or play.rewardAmount or 0,
+        play.currencyName or "Favor",
+        fillTxt,
+        fmt(play.costPerFavorRounded or play.costPerUnitRounded or play.costPerUnit, true),
+        play.favorPerGold or play.rewardPerGold or 0,
+        fmt(play.totalCost, true)
+    )
+end
+
+function PF.ReputationEngine.FormatWritSummary(rank, play)
+    if type(play) ~= "table" then return "" end
+    local fmt = PF.Formatter.FormatMoneyColored
+    local methodTag = (play.acquireMethod == "CRAFT") and "Craft" or "Buy"
+    local skillTag = play.givesSkillUp and " [+Skill]" or ""
+    local targetTxt = play.targetItemName
+        and string.format("%s %dx %s%s", methodTag, play.quantity or 1, play.targetItemName, skillTag)
+        or (play.subtitle or "Turn-In")
+    return string.format(
+        "#%d %s (+%d Rep) | %s | %s/Rep (%.1f Rep/g) | Total: %s",
+        rank or play.rank or 1,
+        play.writName or play.playTitle or "Rep Play",
+        play.repReward or play.rewardAmount or 0,
+        targetTxt,
+        fmt(play.costPerRepRounded or play.costPerUnitRounded or play.costPerUnit, true),
+        play.repPerGold or play.rewardPerGold or 0,
+        fmt(play.totalCost, true)
+    )
+end
