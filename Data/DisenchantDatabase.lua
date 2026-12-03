@@ -11,6 +11,12 @@ local NON_DISENCHANTABLE_ITEMS = {
     [11289]  = true, -- Lesser Mystic Wand
     [11290]  = true, -- Greater Mystic Wand (Classic)
     [217287] = true, -- Greater Mystic Wand (WoW: Forever)
+    [247789] = true, -- Novice's Practice Wand (WoW: Forever)
+    [249144] = true, -- Twisted Nether Wand (WoW: Forever)
+    [249232] = true, -- Lesser Eternal Wand (WoW: Forever)
+    [249234] = true, -- Dreambough Wand (WoW: Forever)
+    [249237] = true, -- Greater Eternal Wand (WoW: Forever)
+    [249385] = true, -- Brilliant Wand (WoW: Forever)
 }
 
 local NON_DISENCHANTABLE_INVTYPES = {

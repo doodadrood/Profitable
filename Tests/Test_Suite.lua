@@ -54,6 +54,26 @@ Assert(PF.DisenchantDatabase.CanDisenchant(5541) == true, "Iridescent Hammer (Gr
 Assert(PF.DisenchantDatabase.CanDisenchant(2447) == false, "Peacebloom (Trade Good) is not disenchantable")
 Assert(PF.DisenchantDatabase.CanDisenchant(11288) == false, "Greater Magic Wand (Crafted Wand) is excluded from DE")
 Assert(PF.DisenchantDatabase.CanDisenchant(217287) == false, "Greater Mystic Wand (WoW: Forever Crafted Wand) is excluded from DE")
+Assert(PF.DisenchantDatabase.CanDisenchant(247789) == false, "Novice's Practice Wand (WoW: Forever Crafted Wand) is excluded from DE")
+Assert(PF.DisenchantDatabase.CanDisenchant(249144) == false, "Twisted Nether Wand (WoW: Forever Crafted Wand) is excluded from DE")
+Assert(PF.DisenchantDatabase.CanDisenchant(249232) == false, "Lesser Eternal Wand (WoW: Forever Crafted Wand) is excluded from DE")
+Assert(PF.DisenchantDatabase.CanDisenchant(249234) == false, "Dreambough Wand (WoW: Forever Crafted Wand) is excluded from DE")
+Assert(PF.DisenchantDatabase.CanDisenchant(249237) == false, "Greater Eternal Wand (WoW: Forever Crafted Wand) is excluded from DE")
+Assert(PF.DisenchantDatabase.CanDisenchant(249385) == false, "Brilliant Wand (WoW: Forever Crafted Wand) is excluded from DE")
+
+-- Even with cached/live item metadata (ilvl 48 green ranged wand), Dreambough Wand must not be DEable
+_G.Profitable_DB.itemCache = _G.Profitable_DB.itemCache or {}
+_G.Profitable_DB.itemCache[249234] = {
+    name = "Dreambough Wand",
+    quality = 2,
+    itemLevel = 48,
+    classID = 2,
+    invType = "INVTYPE_RANGED",
+    vendorSell = 1500,
+}
+Assert(PF.DisenchantDatabase.CanDisenchant(249234) == false, "Dreambough Wand with cached metadata is excluded from DE")
+Assert(PF.DisenchantDatabase.EvaluateDisenchant(249234, nil, PF.OpportunityEngine.ResolveAHPrice, 0.05) == nil, "EvaluateDisenchant returns nil for Dreambough Wand")
+_G.Profitable_DB.itemCache[249234] = nil
 
 -- Set enchanting mat prices in PCF_DB:
 -- Iridescent Hammer (5541) is ilvl 28 Uncommon Weapon:
