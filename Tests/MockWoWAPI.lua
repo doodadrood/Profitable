@@ -92,8 +92,46 @@ _G.CreateFrame = function(frameType, name, parent, template)
     end
     function frame:SetOwner(owner) self.owner = owner end
     function frame:GetOwner() return self.owner end
-    function frame:ClearLines() self.lines = {} end
-    function frame:AddLine(text) table.insert(self.lines, text) end
+    function frame:NumLines() return #self.lines end
+    function frame:GetItem() return self.itemName, self.itemLink end
+    function frame:ClearLines()
+        self.lines = {}
+        self.itemName = nil
+        self.itemLink = nil
+        if self.scripts["OnTooltipCleared"] then
+            self.scripts["OnTooltipCleared"](self)
+        end
+    end
+    function frame:AddLine(text)
+        table.insert(self.lines, text)
+        local idx = #self.lines
+        if self.name then
+            local fsName = self.name .. "TextLeft" .. idx
+            local fs = _G[fsName]
+            if not fs then
+                fs = {
+                    text = text,
+                    fontPath = "Fonts\\FRIZQT__.TTF",
+                    fontHeight = 12,
+                    fontFlags = "",
+                }
+                function fs:GetText() return self.text end
+                function fs:SetText(t)
+                    self.text = t
+                    frame.lines[idx] = t
+                end
+                function fs:GetFont() return self.fontPath, self.fontHeight, self.fontFlags end
+                function fs:SetFont(p, h, f)
+                    self.fontPath = p
+                    self.fontHeight = h
+                    self.fontFlags = f
+                end
+                _G[fsName] = fs
+            else
+                fs.text = text
+            end
+        end
+    end
     function frame:SetHyperlink(link) self.hyperlink = link end
     function frame:SetSize(w, h) self.width = w; self.height = h end
     function frame:SetWidth(w) self.width = w end
@@ -120,7 +158,12 @@ _G.CreateFrame = function(frameType, name, parent, template)
     function frame:SetChecked(v) self.checked = (v == true) end
     function frame:GetChecked() return self.checked == true end
     function frame:Show() self.shown = true end
-    function frame:Hide() self.shown = false end
+    function frame:Hide()
+        self.shown = false
+        if self.scripts["OnHide"] then
+            self.scripts["OnHide"](self)
+        end
+    end
     function frame:IsShown() return self.shown end
     function frame:IsVisible() return self.shown end
     function frame:SetMinMaxValues(minV, maxV) self.minVal = minV; self.maxVal = maxV end
@@ -170,6 +213,8 @@ end
 _G.UIParent = _G.CreateFrame("Frame", "UIParent")
 _G.Minimap = _G.CreateFrame("Frame", "Minimap", _G.UIParent)
 _G.GameTooltip = _G.CreateFrame("GameTooltip", "GameTooltip")
+_G.ItemRefTooltip = _G.CreateFrame("GameTooltip", "ItemRefTooltip")
+_G.ShoppingTooltip1 = _G.CreateFrame("GameTooltip", "ShoppingTooltip1")
 _G.AuctionFrame = _G.CreateFrame("Frame", "AuctionFrame", _G.UIParent)
 _G.BrowseName = _G.CreateFrame("EditBox", "BrowseName", _G.AuctionFrame)
 

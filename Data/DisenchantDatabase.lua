@@ -155,8 +155,12 @@ local EPIC_BRACKETS = {
     { minIlvl = 56, maxIlvl = 999, itemId = 20725, minQty = 1, maxQty = 1 },
 }
 
-function PF.DisenchantDatabase.CanDisenchant(itemId, itemLink)
-    if Profitable_DB and Profitable_DB.settings and Profitable_DB.settings.assumeCanDisenchant == false then
+function PF.DisenchantDatabase.IsExplicitlyNonDisenchantable(itemId)
+    return itemId ~= nil and NON_DISENCHANTABLE_ITEMS[itemId] == true
+end
+
+function PF.DisenchantDatabase.CanDisenchant(itemId, itemLink, ignoreSetting)
+    if not ignoreSetting and Profitable_DB and Profitable_DB.settings and Profitable_DB.settings.assumeCanDisenchant == false then
         return false
     end
     if not itemId or NON_DISENCHANTABLE_ITEMS[itemId] then
@@ -190,8 +194,8 @@ function PF.DisenchantDatabase.CanDisenchant(itemId, itemLink)
     return true
 end
 
-function PF.DisenchantDatabase.GetDisenchantDrops(itemId, itemLink)
-    if not PF.DisenchantDatabase.CanDisenchant(itemId, itemLink) then
+function PF.DisenchantDatabase.GetDisenchantDrops(itemId, itemLink, ignoreSetting)
+    if not PF.DisenchantDatabase.CanDisenchant(itemId, itemLink, ignoreSetting) then
         return nil
     end
 
@@ -365,5 +369,77 @@ function PF.DisenchantDatabase.EvaluateDisenchant(itemId, itemLink, resolveAHPri
         drops = breakdown,
         primaryMat = primaryMat,
         isShardOrCrystal = (primaryMat and (primaryMat.quality or 1) >= 3) or false,
+    }
+end
+
+function PF.DisenchantDatabase.EvaluateDisenchantForTooltip(itemId, itemLink, resolveAHPriceFunc, ahCutRate)
+    local drops = PF.DisenchantDatabase.GetDisenchantDrops(itemId, itemLink, true)
+    if not drops then
+        return nil
+    end
+
+    local cut = (type(ahCutRate) == "number" and ahCutRate >= 0 and ahCutRate < 1)
+        and ahCutRate
+        or ((Profitable_DB and Profitable_DB.settings and Profitable_DB.settings.ahCutRate) or 0.05)
+
+    local grossExpected = 0
+    local breakdown = {}
+    local anyPriceFound = false
+    local allDropsPriced = true
+
+    for _, drop in ipairs(drops) do
+        local unitPrice = resolveAHPriceFunc and resolveAHPriceFunc(drop.itemId) or nil
+
+        -- Check if converting Lesser <-> Greater Essence yields a higher AH value or fills a missing price
+        local conv = ESSENCE_CONVERSIONS[drop.itemId]
+        if conv and resolveAHPriceFunc then
+            local partnerPrice = resolveAHPriceFunc(conv.partnerId)
+            if partnerPrice and partnerPrice > 0 then
+                local convertedUnitValue = math.floor(partnerPrice * conv.ratio)
+                if not unitPrice or convertedUnitValue > unitPrice then
+                    unitPrice = convertedUnitValue
+                end
+            end
+        end
+
+        if unitPrice and unitPrice > 0 then
+            anyPriceFound = true
+            grossExpected = grossExpected + (drop.prob * drop.avgQty * unitPrice)
+        else
+            allDropsPriced = false
+        end
+
+        -- Always preserve the actual dropped item's metadata for tooltip display
+        local dropMeta = PF.VendorDatabase and PF.VendorDatabase.GetItemMetadata and PF.VendorDatabase.GetItemMetadata(drop.itemId)
+        local dropName = (dropMeta and dropMeta.name) or string.format("Item #%d", drop.itemId)
+        local dropQuality = (dropMeta and dropMeta.quality) or 1
+        table.insert(breakdown, {
+            itemId = drop.itemId,
+            name = dropName,
+            quality = dropQuality,
+            prob = drop.prob,
+            minQty = drop.minQty,
+            maxQty = drop.maxQty,
+            avgQty = drop.avgQty,
+            unitPrice = unitPrice,
+        })
+    end
+
+    table.sort(breakdown, function(a, b)
+        if a.prob ~= b.prob then
+            return a.prob > b.prob
+        end
+        return (a.itemId or 0) < (b.itemId or 0)
+    end)
+
+    local grossCopper = (anyPriceFound and grossExpected > 0) and math.floor(grossExpected + 0.5) or nil
+    local netCopper = grossCopper and math.floor(grossExpected * (1 - cut) + 0.5) or nil
+
+    return {
+        grossValue = grossCopper,
+        netValue = netCopper,
+        anyPriceFound = anyPriceFound,
+        allDropsPriced = allDropsPriced,
+        drops = breakdown,
     }
 end

@@ -21,6 +21,7 @@ require("Modules.OpportunityEngine")
 require("Modules.LevelingEngine")
 require("Modules.ReputationEngine")
 require("Modules.AHVerifier")
+require("Modules.Tooltip")
 require("UI.DetailWindow")
 require("UI.SideWindow")
 require("Core")
@@ -3653,5 +3654,145 @@ end
 -- 35. Unified 3-Tab Profit / Leveling / Reputation & Currency Test Suite
 local RunUnifiedTabsTests = require("Tests.Test_UnifiedTabs")
 RunUnifiedTabsTests(Assert, Mock)
+
+-- 36. Disenchant Tooltip Tests (DE Price, Best-Action Tag, Smaller Materials Line, Options Toggle)
+do
+    local origPrices = _G.PCF_DB.prices
+    local origAssumeDE = _G.Profitable_DB.settings.assumeCanDisenchant
+    local origShowDETooltip = _G.Profitable_DB.settings.showDisenchantTooltip
+
+    _G.PCF_DB.prices = {
+        [11082] = { minBuyout = 40000, count = 20, lastUpdated = Mock.currentTime }, -- Greater Astral Essence: 4g
+        [11083] = { minBuyout = 5000,  count = 50, lastUpdated = Mock.currentTime }, -- Soul Dust: 50s
+        [11084] = { minBuyout = 80000, count = 10, lastUpdated = Mock.currentTime }, -- Large Glimmering Shard: 8g
+        [5541]  = { minBuyout = 20000, count = 5,  lastUpdated = Mock.currentTime }, -- Iridescent Hammer: 2g (less than DE net)
+    }
+    _G.Profitable_DB.settings.assumeCanDisenchant = true
+    _G.Profitable_DB.settings.showDisenchantTooltip = true
+
+    -- 36A. Disenchantable item where DE wins: AH Price -> DE Price (DE) -> smaller quality-colored mats line
+    local tt = _G.GameTooltip
+    tt:ClearLines()
+    tt:AddLine("Iridescent Hammer")
+    tt.itemName = "Iridescent Hammer"
+    tt.itemLink = "|cff1eff00|Hitem:5541:0:0:0:0:0:0:0|h[Iridescent Hammer]|h|r"
+    tt:AddLine("AH  Price: 2g") -- Simulates PCF AH Price line added prior to PF.Tooltip.OnTooltipSetItem
+    PF.Tooltip.OnTooltipSetItem(tt)
+
+    Assert(#tt.lines == 4, "Disenchantable item adds DE Price and DE Materials lines beneath AH Price")
+    Assert(tt.lines[2] == "AH  Price: 2g", "AH Price stays above DE Price")
+    Assert(tt.lines[3]:find("^DE  Price: ") ~= nil and tt.lines[3]:find("%(DE%)") ~= nil,
+        "DE Price line displays expected gross DE value with (DE) tag when DE is best")
+    Assert(tt.lines[4] == "  75% 1-2x |cff1eff00Greater Astral Essence|r, 20% 1-2x |cffffffffSoul Dust|r, 5% 1x |cff0070ddLarge Glimmering Shard|r",
+        "Materials line lists quality-colored drops & likelihoods sorted by probability")
+
+    local matsFS = _G.GameTooltipTextLeft4
+    local _, matsHeight = matsFS:GetFont()
+    Assert(matsHeight < 12, "Materials breakdown line uses a smaller font size than standard tooltip text")
+
+    -- 36B. Idempotency: calling OnTooltipSetItem again updates in-place without duplicating lines
+    PF.Tooltip.OnTooltipSetItem(tt)
+    Assert(#tt.lines == 4, "Repeated OnTooltipSetItem call updates DE tooltip lines in-place without duplication")
+
+    -- 36C. Font restoration on ClearLines
+    tt:ClearLines()
+    local _, restoredHeight = matsFS:GetFont()
+    Assert(restoredHeight == 12, "ClearLines restores modified FontString back to original font size")
+
+    -- 36D. Best-action tag: AH wins when AH net > DE net and > vendor
+    _G.PCF_DB.prices[5541] = { minBuyout = 100000, count = 5, lastUpdated = Mock.currentTime } -- 10g AH > 4g79s DE net
+    local pAH, mAH = PF.Tooltip.BuildTooltipLines(5541, nil, false)
+    Assert(pAH:find("%(AH%)") ~= nil and mAH ~= nil, "Tag shows (AH) when selling on AH beats DE and Vendor")
+
+    -- 36E. Best-action tag: Vendor wins when vendorSell > DE net and > AH net
+    _G.PCF_DB.prices[11082] = { minBuyout = 100, count = 20, lastUpdated = Mock.currentTime }
+    _G.PCF_DB.prices[11083] = { minBuyout = 100, count = 50, lastUpdated = Mock.currentTime }
+    _G.PCF_DB.prices[11084] = { minBuyout = 100, count = 10, lastUpdated = Mock.currentTime }
+    _G.PCF_DB.prices[5541]  = { minBuyout = 100, count = 5,  lastUpdated = Mock.currentTime } -- Vendor sell is 36s93c > 1s
+    local pVendor = PF.Tooltip.BuildTooltipLines(5541, nil, false)
+    Assert(pVendor:find("%(Vendor%)") ~= nil, "Tag shows (Vendor) when vendor sell beats DE and AH")
+
+    -- 36F. Soulbound item: ignores AH price even if AH price in PCF_DB is huge
+    _G.PCF_DB.prices[5541] = { minBuyout = 500000, count = 5, lastUpdated = Mock.currentTime } -- 50g AH, but item is Soulbound!
+    tt:ClearLines()
+    tt:AddLine("Iridescent Hammer")
+    tt:AddLine("Soulbound")
+    tt.itemName = "Iridescent Hammer"
+    tt.itemLink = "|cff1eff00|Hitem:5541:0:0:0:0:0:0:0|h[Iridescent Hammer]|h|r"
+    PF.Tooltip.OnTooltipSetItem(tt)
+    Assert(tt.lines[3]:find("%(Vendor%)") ~= nil and tt.lines[3]:find("%(AH%)") == nil,
+        "Soulbound item compares DE vs Vendor only and never recommends (AH)")
+    tt:ClearLines()
+
+    -- 36G. Missing DE material prices -> DE Price: ?? AND still lists materials & odds
+    _G.PCF_DB.prices = {}
+    local pMissing, mMissing = PF.Tooltip.BuildTooltipLines(5541, nil, false)
+    Assert(pMissing == "DE  Price: ??", "Missing DE material prices displays 'DE  Price: ??' with no misleading tag")
+    Assert(mMissing == "  75% 1-2x |cff1eff00Greater Astral Essence|r, 20% 1-2x |cffffffffSoul Dust|r, 5% 1x |cff0070ddLarge Glimmering Shard|r",
+        "Missing DE material prices still shows the full DE materials & likelihood line")
+
+    -- 36H. Explicitly non-disenchantable wand (Dreambough Wand 249234)
+    local pWand, mWand = PF.Tooltip.BuildTooltipLines(249234, nil, false)
+    Assert(pWand == "DE  Price: |cff9d9d9dCannot be disenchanted|r" and mWand == nil,
+        "Crafted Wand (Dreambough Wand) shows 'DE  Price: Cannot be disenchanted' with no materials line")
+
+    -- 36I. Non-gear trade good (Peacebloom 2447) produces no DE lines
+    local pHerb, mHerb = PF.Tooltip.BuildTooltipLines(2447, nil, false)
+    Assert(pHerb == nil and mHerb == nil, "Non-disenchantable trade good (Peacebloom) adds no DE tooltip lines")
+
+    -- 36J. Rare iLvl 51+ Nexus Crystal probability formatting (99.5% / 0.5%)
+    _G.Profitable_DB.itemCache = _G.Profitable_DB.itemCache or {}
+    _G.Profitable_DB.itemCache[99951] = {
+        name = "Test Rare Chest", quality = 3, itemLevel = 52, classID = 4, invType = "INVTYPE_CHEST", vendorSell = 1000,
+    }
+    local pRare, mRare = PF.Tooltip.BuildTooltipLines(99951, nil, false)
+    Assert(pRare == "DE  Price: ??" and mRare == "  99.5% 1x |cff0070ddSmall Brilliant Shard|r, 0.5% 1x |cffa335eeNexus Crystal|r",
+        "Rare iLvl 51-55 formats decimal drop rates (99.5% Small Brilliant Shard, 0.5% Nexus Crystal)")
+    _G.Profitable_DB.itemCache[99951] = nil
+
+    -- 36K. Independent Options toggle: assumeCanDisenchant=false still shows DE tooltips when showDisenchantTooltip=true
+    _G.Profitable_DB.settings.assumeCanDisenchant = false
+    _G.Profitable_DB.settings.showDisenchantTooltip = true
+    tt:ClearLines()
+    tt:AddLine("Iridescent Hammer")
+    tt.itemName = "Iridescent Hammer"
+    tt.itemLink = "|cff1eff00|Hitem:5541:0:0:0:0:0:0:0|h[Iridescent Hammer]|h|r"
+    PF.Tooltip.OnTooltipSetItem(tt)
+    Assert(#tt.lines == 3 and tt.lines[2] == "DE  Price: ??",
+        "DE tooltip still displays when assumeCanDisenchant is OFF as long as showDisenchantTooltip is ON")
+
+    -- Turning showDisenchantTooltip OFF suppresses DE lines
+    _G.Profitable_DB.settings.showDisenchantTooltip = false
+    tt:ClearLines()
+    tt:AddLine("Iridescent Hammer")
+    tt.itemName = "Iridescent Hammer"
+    tt.itemLink = "|cff1eff00|Hitem:5541:0:0:0:0:0:0:0|h[Iridescent Hammer]|h|r"
+    PF.Tooltip.OnTooltipSetItem(tt)
+    Assert(#tt.lines == 1, "Setting showDisenchantTooltip=false suppresses DE tooltip lines")
+
+    -- Clicking PF_SettingRow_DETooltip toggles showDisenchantTooltip
+    PF.SideWindow.ToggleSettingsWindow()
+    Assert(_G.PF_SettingRow_DETooltip ~= nil, "Options window creates PF_SettingRow_DETooltip toggle")
+    _G.PF_SettingRow_DETooltip:Click()
+    Assert(_G.Profitable_DB.settings.showDisenchantTooltip == true,
+        "Clicking PF_SettingRow_DETooltip toggles showDisenchantTooltip back ON")
+    if _G.PF_SettingsWindow and _G.PF_SettingsWindow.Hide then
+        _G.PF_SettingsWindow:Hide()
+    end
+
+    -- 36L. Shift-compare ShoppingTooltip1 is ignored
+    local st = _G.ShoppingTooltip1
+    st:ClearLines()
+    st:AddLine("Iridescent Hammer")
+    st.itemName = "Iridescent Hammer"
+    st.itemLink = "|cff1eff00|Hitem:5541:0:0:0:0:0:0:0|h[Iridescent Hammer]|h|r"
+    PF.Tooltip.OnTooltipSetItem(st)
+    Assert(#st.lines == 1, "ShoppingTooltip1 compare tooltip is excluded from DE lines")
+
+    tt:ClearLines()
+    _G.PCF_DB.prices = origPrices
+    _G.Profitable_DB.settings.assumeCanDisenchant = origAssumeDE
+    _G.Profitable_DB.settings.showDisenchantTooltip = origShowDETooltip
+end
 
 print("\nAll Profitable test assertions passed successfully!")

@@ -49,6 +49,7 @@ local defaultConfig = {
         trainerSkillLookahead = 25,              -- Look ahead up to +25 skill points for trainer recipe recommendations
         enableVendorArbitrageAlerts = true,      -- Alert when an NPC vendor has limited-stock items profitable on AH
         assumeCanDisenchant = true,              -- Include Disenchant plays (Buy & DE and Craft & DE)
+        showDisenchantTooltip = true,            -- Show average DE price & material breakdown on item tooltips
         showCraftPlays = true,                   -- Include Crafting plays (Craft & AH and Craft & Vendor)
         showVendorPlays = true,                  -- Include direct AH -> NPC Vendor arbitrage plays
         profitSkillUpsOnly = false,              -- Optional Profit-tab filter: only crafting plays that also grant skill-ups

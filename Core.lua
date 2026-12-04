@@ -438,6 +438,9 @@ function PF.Initialize()
     if PF.AHVerifier and PF.AHVerifier.Init then
         PF.AHVerifier.Init()
     end
+    if PF.Tooltip and PF.Tooltip.Init then
+        PF.Tooltip.Init()
+    end
     if PF.SideWindow and PF.SideWindow.Init then
         PF.SideWindow.Init()
     end

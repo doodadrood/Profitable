@@ -21,6 +21,11 @@ local QUALITY_HEX = {
     [5] = "cffff8000", -- Legendary
 }
 
+function PF.Formatter.ColorByQuality(text, quality)
+    local hex = QUALITY_HEX[quality] or QUALITY_HEX[1]
+    return string.format("|%s%s|r", hex, tostring(text or ""))
+end
+
 local DIFFICULTY_META = {
     ORANGE  = { color = "|cffff8040", label = "Orange", rank = 1 },
     YELLOW  = { color = "|cffffff00", label = "Yellow", rank = 2 },

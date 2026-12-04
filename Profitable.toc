@@ -23,6 +23,7 @@ Modules/OpportunityEngine.lua
 Modules/LevelingEngine.lua
 Modules/ReputationEngine.lua
 Modules/AHVerifier.lua
+Modules/Tooltip.lua
 UI/DetailWindow.lua
 UI/SideWindow.lua
 Core.lua

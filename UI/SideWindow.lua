@@ -107,6 +107,13 @@ local SETTINGS_OPTIONS = {
         defaultVal = true,
     },
     {
+        key = "showDisenchantTooltip",
+        frameName = "PF_SettingRow_DETooltip",
+        label = "Show Disenchant Value & Materials on Tooltips",
+        desc = "Show average DE price, best action (DE/AH/Vendor), and drop odds beneath AH Price.",
+        defaultVal = true,
+    },
+    {
         key = "showCraftPlays",
         frameName = "PF_SettingRow_Craft",
         label = "Include Crafting Plays (Craft & AH / Craft & Vendor)",
@@ -893,6 +900,10 @@ function PF.SideWindow.ToggleSetting(key, defaultVal)
     end
     local cur = GetSettingBool(key, defaultVal)
     Profitable_DB.settings[key] = not cur
+    if key == "showDisenchantTooltip" then
+        PF.SideWindow.RefreshFilterControls()
+        return Profitable_DB.settings[key]
+    end
     PF.SideWindow.ApplyFilterChange()
     return Profitable_DB.settings[key]
 end
