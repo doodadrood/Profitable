@@ -2758,6 +2758,8 @@ end
 do
     local origPlayerMoney = Mock.playerMoney
     local origPrices = _G.PCF_DB.prices
+    local origLastFullScan = _G.PCF_DB.lastFullScan
+    local origPriceSource = _G.Profitable_DB.settings.priceSource
     local origOrderBooks = _G.Profitable_DB.orderBookCache
     local origItemCache2447 = _G.Profitable_DB.itemCache[2447]
 
@@ -2834,6 +2836,8 @@ do
     sf30:Hide()
     Mock.playerMoney = origPlayerMoney
     _G.PCF_DB.prices = origPrices
+    _G.PCF_DB.lastFullScan = origLastFullScan
+    _G.Profitable_DB.settings.priceSource = origPriceSource
     _G.Profitable_DB.orderBookCache = origOrderBooks
     _G.Profitable_DB.itemCache[2447] = origItemCache2447
 end
@@ -3080,7 +3084,9 @@ do
     _G.GetNumTradeSkills = origGetNumTradeSkills31
     Mock.tradeSkills = origTradeSkills31
     Mock.skillLines = origSkillLines31
-    _G.PCF_DB.prices = origPrices31
+    _G.PCF_DB.prices = origPrices
+    _G.PCF_DB.lastFullScan = origLastFullScan
+    _G.Profitable_DB.settings.priceSource = origPriceSource31
     _G.Profitable_DB = origDB31
     _G.PF.LoadConfig(origDB31)
 end
@@ -3658,6 +3664,8 @@ RunUnifiedTabsTests(Assert, Mock)
 -- 36. Disenchant Tooltip Tests (DE Price, Best-Action Tag, Smaller Materials Line, Options Toggle)
 do
     local origPrices = _G.PCF_DB.prices
+    local origLastFullScan = _G.PCF_DB.lastFullScan
+    local origPriceSource = _G.Profitable_DB.settings.priceSource
     local origAssumeDE = _G.Profitable_DB.settings.assumeCanDisenchant
     local origShowDETooltip = _G.Profitable_DB.settings.showDisenchantTooltip
 
@@ -3793,6 +3801,352 @@ do
     _G.PCF_DB.prices = origPrices
     _G.Profitable_DB.settings.assumeCanDisenchant = origAssumeDE
     _G.Profitable_DB.settings.showDisenchantTooltip = origShowDETooltip
+end
+
+-- 37. Cross-Character "All Known" Recipes, Scoping, Alt Badges & 1-Click Mail Mats to Alt
+do
+    local origUnitName = _G.UnitName
+    local origUnitFaction = _G.UnitFactionGroup
+    local origGetRealm = _G.GetRealmName
+    local origIsLoggedIn = _G.IsLoggedIn
+    local origSkillLines = Mock.skillLines
+    local origPrices = _G.PCF_DB.prices
+    local origLastFullScan = _G.PCF_DB.lastFullScan
+    local origPriceSource = _G.Profitable_DB.settings.priceSource
+    local origCharRecipes = _G.Profitable_DB.charRecipes
+    local origCharMeta = _G.Profitable_DB.charMeta
+    local origItemCache = _G.Profitable_DB.itemCache
+    local origTopPlays = _G.Profitable_DB.lastTopPlays
+    local origHMs = _G.Profitable_DB.lastHonorableMentions
+    local origActivePlay = _G.Profitable_DB.activePlay
+    local origOrderBook = _G.Profitable_DB.orderBookCache
+    local origIncludeAll = _G.Profitable_DB.settings.includeAllCharRecipes
+    local origShowCraft = _G.Profitable_DB.settings.showCraftPlays
+    local origAssumeDE = _G.Profitable_DB.settings.assumeCanDisenchant
+    local origShowVendor = _G.Profitable_DB.settings.showVendorPlays
+    local origIncludeBase = _G.Profitable_DB.settings.includeSkillMatchedBaselineRecipes
+    local origIncludeTrainer = _G.Profitable_DB.settings.includeTrainerRecommendations
+    local origMailFrame = _G.MailFrame
+    local origSendMailFrame = _G.SendMailFrame
+    local origSendMailName = _G.SendMailNameEditBox
+    local origSendMailSubject = _G.SendMailSubjectEditBox
+    local origGetSendMailItem = _G.GetSendMailItem
+    local origCContainer = _G.C_Container
+
+    local currentCharName = "Bankalt"
+    local currentFaction = "Alliance"
+    local currentRealm = "Forever"
+    _G.UnitName = function(u) return (u == "player") and currentCharName or "Target" end
+    _G.UnitFactionGroup = function() return currentFaction, currentFaction end
+    _G.GetRealmName = function() return currentRealm end
+    _G.IsLoggedIn = function() return true end
+    Mock.skillLines = {}
+
+    _G.Profitable_DB.orderBookCache = {}
+    _G.Profitable_DB.itemCache = _G.Profitable_DB.itemCache or {}
+    _G.Profitable_DB.itemCache[99101] = { name = "Alt Tailored Robe", quality = 2, classID = 4, subClassID = 1, invType = "INVTYPE_CHEST", vendorSell = 500 }
+    _G.Profitable_DB.itemCache[99102] = { name = "Horde Exclusive Belt", quality = 2, classID = 4, subClassID = 1, invType = "INVTYPE_WAIST", vendorSell = 500 }
+    _G.Profitable_DB.itemCache[99103] = { name = "Other Realm Boots", quality = 2, classID = 4, subClassID = 1, invType = "INVTYPE_FEET", vendorSell = 500 }
+    _G.Profitable_DB.itemCache[99104] = { name = "Legacy Alt Bracers", quality = 2, classID = 4, subClassID = 1, invType = "INVTYPE_WRIST", vendorSell = 500 }
+    _G.Profitable_DB.itemCache[99111] = { name = "Alt Enchanted Bolt", quality = 1, classID = 7, vendorSell = 100 }
+
+    _G.Profitable_DB.charMeta = {
+        ["Bankalt-Forever"]      = { name = "Bankalt",    realm = "Forever",   faction = "Alliance", lastSeen = Mock.currentTime },
+        ["Mainmage-Forever"]     = { name = "Mainmage",   realm = "Forever",   faction = "Alliance", lastSeen = Mock.currentTime },
+        ["Hordealt-Forever"]     = { name = "Hordealt",   realm = "Forever",   faction = "Horde",    lastSeen = Mock.currentTime },
+        ["Otherrealm-Whitemane"] = { name = "Otherrealm", realm = "Whitemane", faction = "Alliance", lastSeen = Mock.currentTime },
+    }
+    _G.Profitable_DB.charRecipes = {
+        ["Bankalt-Forever"] = {},
+        ["Mainmage-Forever"] = {
+            ["99101:Alt Tailored Robe"] = {
+                recipeId = 99101,
+                name = "Alt Tailored Robe",
+                profession = "Tailoring",
+                professionId = 197,
+                skillLine = 197,
+                learned = true,
+                outputItemId = 99101,
+                avgMade = 1,
+                reagents = { { itemId = 99111, name = "Alt Enchanted Bolt", count = 2 } },
+            },
+        },
+        ["Hordealt-Forever"] = {
+            ["99102:Horde Exclusive Belt"] = {
+                recipeId = 99102,
+                name = "Horde Exclusive Belt",
+                profession = "Tailoring",
+                professionId = 197,
+                skillLine = 197,
+                learned = true,
+                outputItemId = 99102,
+                avgMade = 1,
+                reagents = { { itemId = 99111, name = "Alt Enchanted Bolt", count = 1 } },
+            },
+        },
+        ["Otherrealm-Whitemane"] = {
+            ["99103:Other Realm Boots"] = {
+                recipeId = 99103,
+                name = "Other Realm Boots",
+                profession = "Leatherworking",
+                professionId = 165,
+                skillLine = 165,
+                learned = true,
+                outputItemId = 99103,
+                avgMade = 1,
+                reagents = { { itemId = 99111, name = "Alt Enchanted Bolt", count = 1 } },
+            },
+        },
+        ["Legacyalt-Forever"] = {
+            ["99104:Legacy Alt Bracers"] = {
+                recipeId = 99104,
+                name = "Legacy Alt Bracers",
+                profession = "Blacksmithing",
+                professionId = 164,
+                skillLine = 164,
+                learned = true,
+                outputItemId = 99104,
+                avgMade = 1,
+                reagents = { { itemId = 99111, name = "Alt Enchanted Bolt", count = 1 } },
+            },
+        },
+    }
+
+    -- 37A. Filter pill exists and toggles includeAllCharRecipes (+ auto-enables showCraftPlays)
+    Assert(_G.PF_FilterTag_AllKnown ~= nil, "Profit Plays top bar includes [All Known] quick-filter pill")
+    _G.Profitable_DB.settings.includeAllCharRecipes = false
+    _G.Profitable_DB.settings.showCraftPlays = false
+    PF.RecipeScanner.InvalidateCache()
+    Assert(PF.RecipeScanner.GetKnownRecipeCount() == 0, "0-profession bank alt has 0 known recipes when [All Known] is OFF")
+
+    _G.PF_FilterTag_AllKnown:Click()
+    Assert(_G.Profitable_DB.settings.includeAllCharRecipes == true, "Clicking [All Known] pill turns includeAllCharRecipes ON")
+    Assert(_G.Profitable_DB.settings.showCraftPlays == true, "Turning [All Known] ON automatically enables Craft plays if OFF")
+
+    -- 37B. Same-realm & same-faction scoping + no alt trainer lookahead leak
+    _G.Profitable_DB.settings.includeSkillMatchedBaselineRecipes = true
+    _G.Profitable_DB.settings.includeTrainerRecommendations = true
+    PF.RecipeScanner.InvalidateCache()
+    local knownAll = PF.RecipeScanner.GetKnownRecipes()
+    local byOut = {}
+    local trainerCount = 0
+    for _, rec in ipairs(knownAll) do
+        byOut[rec.outputItemId] = rec
+        if rec.isTrainerRecommendation then
+            trainerCount = trainerCount + 1
+        end
+    end
+    Assert(byOut[99101] ~= nil and byOut[99101].isAltRecipe == true and byOut[99101].crafterName == "Mainmage",
+        "All Known includes same-realm, same-faction alt recipe attributed to Mainmage")
+    Assert(byOut[99104] ~= nil and byOut[99104].isAltRecipe == true and byOut[99104].crafterName == "Legacyalt",
+        "All Known includes legacy same-realm alt with nil faction")
+    Assert(byOut[99102] == nil, "All Known excludes different-faction alt recipes (Horde)")
+    Assert(byOut[99103] == nil, "All Known excludes different-realm alt recipes (Whitemane)")
+    Assert(trainerCount == 0, "All Known never leaks unlearned trainer recommendations from alts onto bank alt")
+
+    -- 37C. GetRememberedCharactersSummary lists mailable characters with counts and professions
+    local summaryChars, summaryTotal, summaryAltOnly = PF.RecipeScanner.GetRememberedCharactersSummary()
+    Assert(#summaryChars == 3 and summaryTotal == 2 and summaryAltOnly == 2,
+        "Remembered characters summary tracks Bankalt, Legacyalt, Mainmage (excludes Horde/other realm)")
+    Assert(summaryChars[1].charKey == "Bankalt-Forever" and summaryChars[1].isCurrent == true and summaryChars[1].recipeCount == 0,
+        "Remembered characters summary puts current character first")
+
+    -- 37D. Current character always takes priority over alts for shared outputItemId and populates knownBy
+    currentCharName = "Craftalt"
+    Mock.skillLines = { { name = "Tailoring", rank = 200, maxRank = 300 } }
+    _G.Profitable_DB.charMeta["Craftalt-Forever"] = { name = "Craftalt", realm = "Forever", faction = "Alliance", lastSeen = Mock.currentTime }
+    _G.Profitable_DB.charRecipes["Craftalt-Forever"] = {
+        ["99101:Alt Tailored Robe"] = {
+            recipeId = 99101,
+            name = "Alt Tailored Robe",
+            profession = "Tailoring",
+            professionId = 197,
+            skillLine = 197,
+            learned = true,
+            outputItemId = 99101,
+            avgMade = 1,
+            reagents = { { itemId = 99111, name = "Alt Enchanted Bolt", count = 2 } },
+        },
+    }
+    PF.RecipeScanner.InvalidateCache()
+    local knownCraft = PF.RecipeScanner.GetKnownRecipes()
+    local sharedRec = nil
+    for _, rec in ipairs(knownCraft) do
+        if rec.outputItemId == 99101 then sharedRec = rec break end
+    end
+    Assert(sharedRec ~= nil and sharedRec.isAltRecipe == false and sharedRec.crafterName == "Craftalt",
+        "Current character takes priority over alt for shared recipe")
+    Assert(type(sharedRec.knownBy) == "table" and #sharedRec.knownBy == 2,
+        "Shared recipe tracks all mailable characters in knownBy")
+    Assert(_G.Profitable_DB.charRecipes["Mainmage-Forever"]["99101:Alt Tailored Robe"].isAltRecipe == nil,
+        "Saved charRecipes table is never mutated with transient alt flags")
+
+    -- Switch back to Bankalt and test SideWindow [Alt: Mainmage], DetailWindow, and MailMatsToAlt
+    currentCharName = "Bankalt"
+    Mock.skillLines = {}
+    _G.Profitable_DB.charRecipes["Craftalt-Forever"] = nil
+    _G.Profitable_DB.settings.assumeCanDisenchant = false
+    _G.Profitable_DB.settings.showVendorPlays = false
+    _G.Profitable_DB.settings.showCraftPlays = true
+    _G.Profitable_DB.settings.includeAllCharRecipes = true
+    _G.Profitable_DB.settings.priceSource = "PCF"
+    _G.PCF_DB.lastFullScan = Mock.currentTime
+    _G.PCF_DB.prices = {
+        [99101] = { minBuyout = 80000, count = 3, lastUpdated = Mock.currentTime }, -- 8g sell
+        [99111] = { minBuyout = 5000,  count = 20, lastUpdated = Mock.currentTime }, -- 50s mat
+    }
+    PF.SideWindow.SetTab("PROFIT")
+    if PF.AHVerifier and PF.AHVerifier.IsRunning and PF.AHVerifier.IsRunning() then
+        PF.AHVerifier.Stop("TEST_CLEANUP")
+    end
+    if PF.SideWindow.frame and PF.SideWindow.frame.Show then
+        PF.SideWindow.frame:Show()
+    end
+    PF.InvalidateAHStatusCache()
+    PF.RecipeScanner.InvalidateCache()
+    PF.SideWindow.ApplyFilterChange()
+
+    local btn1 = _G["PF_SideWindowPlayButton1"]
+    Assert(btn1 ~= nil and btn1._opportunity ~= nil and btn1._opportunity.isAltRecipe == true,
+        "Bank alt surfaces Mainmage's profitable craft play in Profit Plays")
+    Assert(btn1.subText and btn1.subText:GetText():find("%[Alt: Mainmage%]") ~= nil,
+        "SideWindow row displays [Alt: Mainmage] badge")
+
+    btn1:Click("LeftButton")
+    local df = PF.DetailWindow.frame
+    Assert(df and df:IsShown(), "Clicking alt play opens DetailWindow")
+    Assert(df.titleText and df.titleText:GetText():find("%[Alt: Mainmage%]") ~= nil,
+        "DetailWindow title displays [Alt: Mainmage]")
+    Assert(df.descText and df.descText:GetText():find("Crafter %(Alt%): Mainmage") ~= nil,
+        "DetailWindow explanation identifies Mainmage as the alt crafter")
+    Assert(df.recipeBtn and not df.recipeBtn:IsShown() and df.craftFinalBtn and not df.craftFinalBtn:IsShown(),
+        "DetailWindow hides Open Profession / Craft buttons for alt-crafted plays")
+    Assert(df.mailAltBtn and df.mailAltBtn:IsShown() and df.mailAltBtn:GetText() == "Mail to Mainmage",
+        "DetailWindow shows 'Mail to Mainmage' button for alt-crafted plays")
+
+    -- Clicking Mail button outside Mailbox returns NO_MAILBOX cleanly
+    _G.MailFrame = nil
+    _G.SendMailFrame = nil
+    local okNoMail, reasonNoMail = PF.DetailWindow.MailMatsToAlt(btn1._opportunity)
+    Assert(okNoMail == false and reasonNoMail == "NO_MAILBOX",
+        "MailMatsToAlt reports NO_MAILBOX when mailbox is closed")
+
+    -- Open Mailbox & place matching reagents in bags -> MailMatsToAlt addresses mail & attaches stacks
+    _G.MailFrame = _G.CreateFrame("Frame", "MailFrame", _G.UIParent)
+    _G.MailFrame:Show()
+    _G.SendMailFrame = _G.CreateFrame("Frame", "SendMailFrame", _G.MailFrame)
+    _G.SendMailFrame:Show()
+    _G.SendMailNameEditBox = _G.CreateFrame("EditBox", "SendMailNameEditBox", _G.SendMailFrame)
+    _G.SendMailSubjectEditBox = _G.CreateFrame("EditBox", "SendMailSubjectEditBox", _G.SendMailFrame)
+    _G.GetSendMailItem = function() return nil end
+    local usedBagSlots = {}
+    _G.C_Container = {
+        GetContainerNumSlots = function(bag) return (bag == 0) and 4 or 0 end,
+        GetContainerItemInfo = function(bag, slot)
+            if bag == 0 and slot == 1 then
+                return { itemID = 99111, stackCount = 6, isLocked = false }
+            end
+            return nil
+        end,
+        UseContainerItem = function(bag, slot)
+            table.insert(usedBagSlots, { bag = bag, slot = slot })
+        end,
+    }
+    df.mailAltBtn:Click("LeftButton")
+    Assert(_G.SendMailNameEditBox:GetText() == "Mainmage",
+        "Clicking 'Mail to Mainmage' populates SendMailNameEditBox with Mainmage")
+    Assert(_G.SendMailSubjectEditBox:GetText():find("Profitable:") ~= nil,
+        "Clicking 'Mail to Mainmage' fills a default Profitable subject")
+    Assert(#usedBagSlots == 1 and usedBagSlots[1].bag == 0 and usedBagSlots[1].slot == 1,
+        "Clicking 'Mail to Mainmage' attaches matching bag material stacks")
+
+    if df and df.Hide then df:Hide() end
+    _G.UnitName = origUnitName
+    _G.UnitFactionGroup = origUnitFaction
+    _G.GetRealmName = origGetRealm
+    _G.IsLoggedIn = origIsLoggedIn
+    Mock.skillLines = origSkillLines
+    _G.PCF_DB.prices = origPrices
+    _G.PCF_DB.lastFullScan = origLastFullScan
+    _G.Profitable_DB.settings.priceSource = origPriceSource
+    _G.Profitable_DB.charRecipes = origCharRecipes
+    _G.Profitable_DB.charMeta = origCharMeta
+    _G.Profitable_DB.itemCache = origItemCache
+    _G.Profitable_DB.lastTopPlays = origTopPlays
+    _G.Profitable_DB.lastHonorableMentions = origHMs
+    _G.Profitable_DB.activePlay = origActivePlay
+    _G.Profitable_DB.orderBookCache = origOrderBook
+    _G.Profitable_DB.settings.includeAllCharRecipes = origIncludeAll
+    _G.Profitable_DB.settings.showCraftPlays = origShowCraft
+    _G.Profitable_DB.settings.assumeCanDisenchant = origAssumeDE
+    _G.Profitable_DB.settings.showVendorPlays = origShowVendor
+    _G.Profitable_DB.settings.includeSkillMatchedBaselineRecipes = origIncludeBase
+    _G.Profitable_DB.settings.includeTrainerRecommendations = origIncludeTrainer
+    _G.MailFrame = origMailFrame
+    _G.SendMailFrame = origSendMailFrame
+    _G.SendMailNameEditBox = origSendMailName
+    _G.SendMailSubjectEditBox = origSendMailSubject
+    _G.GetSendMailItem = origGetSendMailItem
+    _G.C_Container = origCContainer
+    PF.InvalidateAHStatusCache()
+    PF.RecipeScanner.InvalidateCache()
+    PF.SideWindow.RefreshFilterControls()
+end
+
+-- 38. Regression Test: Stale cached vendorSell (e.g. Bottled Screams nerfed 2g 50s -> 50s) refreshes live
+do
+    local origGetItemInfo = _G.GetItemInfo
+    local origCItem = _G.C_Item
+    local origPrices = _G.PCF_DB.prices
+    local origLastScan = _G.PCF_DB.lastFullScan
+    local origPriceSource = _G.Profitable_DB.settings.priceSource
+    local origShowVendor = _G.Profitable_DB.settings.showVendorPlays
+    local origShowCraft = _G.Profitable_DB.settings.showCraftPlays
+    local origAssumeDE = _G.Profitable_DB.settings.assumeCanDisenchant
+    local origItemCache = _G.Profitable_DB.itemCache
+    local origOrderBook = _G.Profitable_DB.orderBookCache
+
+    _G.Profitable_DB.orderBookCache = {}
+    _G.Profitable_DB.itemCache = _G.Profitable_DB.itemCache or {}
+    -- Stale SavedVariables cache still has old 2g 50s (25000c) vendor sell price
+    _G.Profitable_DB.itemCache[99200] = {
+        name = "Bottled Screams", quality = 1, itemLevel = 1, classID = 0, subClassID = 0, invType = "", vendorSell = 25000,
+    }
+    -- Live game client returns updated 50s (5000c) vendor sell price
+    _G.GetItemInfo = function(target)
+        if target == 99200 then
+            return "Bottled Screams", "|cffffffff|Hitem:99200:0:0:0|h[Bottled Screams]|h|r", 1, 1, 1, "Consumable", "Other", 20, "", 134400, 5000, 0, 0
+        end
+        return origGetItemInfo and origGetItemInfo(target)
+    end
+    _G.C_Item = { GetItemInfo = _G.GetItemInfo }
+
+    _G.Profitable_DB.settings.priceSource = "PCF"
+    _G.Profitable_DB.settings.showVendorPlays = true
+    _G.Profitable_DB.settings.showCraftPlays = false
+    _G.Profitable_DB.settings.assumeCanDisenchant = false
+    _G.PCF_DB.lastFullScan = Mock.currentTime
+    _G.PCF_DB.prices = {
+        [99200] = { minBuyout = 10000, count = 5, lastUpdated = Mock.currentTime }, -- 1g on AH (> 50s real vendor, < 2g50s stale)
+    }
+    PF.InvalidateAHStatusCache()
+
+    local topPlays38 = PF.OpportunityEngine.FindTopOpportunities()
+    Assert(#topPlays38 == 0, "Stale 2g50s cached vendorSell is refreshed live to 50s and rejected when AH is 1g")
+    Assert(_G.Profitable_DB.itemCache[99200].vendorSell == 5000,
+        "Profitable_DB.itemCache[99200].vendorSell is updated in-place to 5000c (50s)")
+
+    _G.GetItemInfo = origGetItemInfo
+    _G.C_Item = origCItem
+    _G.PCF_DB.prices = origPrices
+    _G.PCF_DB.lastFullScan = origLastScan
+    _G.Profitable_DB.settings.priceSource = origPriceSource
+    _G.Profitable_DB.settings.showVendorPlays = origShowVendor
+    _G.Profitable_DB.settings.showCraftPlays = origShowCraft
+    _G.Profitable_DB.settings.assumeCanDisenchant = origAssumeDE
+    _G.Profitable_DB.itemCache = origItemCache
+    _G.Profitable_DB.orderBookCache = origOrderBook
+    PF.InvalidateAHStatusCache()
 end
 
 print("\nAll Profitable test assertions passed successfully!")

@@ -378,6 +378,28 @@ function PF.VendorDatabase.GetItemMetadata(itemId, itemLink, skipServerRequest)
     return nil
 end
 
+function PF.VendorDatabase.RefreshLiveVendorSell(itemId, itemLink)
+    if not itemId and type(itemLink) == "string" then
+        itemId = tonumber(itemLink:match("item:(%d+)"))
+    end
+    if not itemId or itemId <= 0 then
+        return nil
+    end
+
+    local live = QueryGameItemInfo(itemLink or itemId, true)
+    if live then
+        if Profitable_DB and Profitable_DB.itemCache then
+            Profitable_DB.itemCache[itemId] = live
+        end
+        if type(live.vendorSell) == "number" and live.vendorSell > 0 then
+            return live.vendorSell
+        end
+        return nil
+    end
+
+    return PF.VendorDatabase.GetVendorSellPrice(itemId, itemLink)
+end
+
 function PF.VendorDatabase.GetVendorSellPrice(itemId, itemLink)
     local meta = PF.VendorDatabase.GetItemMetadata(itemId, itemLink, true)
     if meta then

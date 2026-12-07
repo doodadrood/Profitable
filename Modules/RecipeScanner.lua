@@ -55,6 +55,21 @@ local activeBatchIndex = nil
 local batchDepth = 0
 local professionRecipesCache = {}
 local skillupCallbacks = {}
+local printedScanReminder = false
+local pendingReminderTimer = false
+
+local CRAFTING_SKILL_LINES = {
+    [129] = true,
+    [164] = true,
+    [165] = true,
+    [171] = true,
+    [185] = true,
+    [197] = true,
+    [202] = true,
+    [333] = true,
+    [755] = true,
+    [773] = true,
+}
 
 local DIFFICULTY_NORMALIZE = {
     optimal = "ORANGE",
@@ -143,6 +158,9 @@ local function EnsureCharLevelingTables()
     Profitable_DB.charRecipes = Profitable_DB.charRecipes or {}
     Profitable_DB.charSkills = Profitable_DB.charSkills or {}
     Profitable_DB.charProfScans = Profitable_DB.charProfScans or {}
+    if PF.RecordCurrentCharacterMeta then
+        PF.RecordCurrentCharacterMeta()
+    end
     local charKey = PF.GetCharacterKey()
     if type(Profitable_DB.charRecipes[charKey]) ~= "table" then
         Profitable_DB.charRecipes[charKey] = {}
@@ -981,6 +999,9 @@ local INTERMEDIATE_CONVERSIONS = {
 local function EnsureCharRecipeTable()
     Profitable_DB = Profitable_DB or {}
     Profitable_DB.charRecipes = Profitable_DB.charRecipes or {}
+    if PF.RecordCurrentCharacterMeta then
+        PF.RecordCurrentCharacterMeta()
+    end
     local charKey = PF.GetCharacterKey()
     if type(Profitable_DB.charRecipes[charKey]) ~= "table" then
         Profitable_DB.charRecipes[charKey] = {}
@@ -1437,6 +1458,53 @@ function PF.RecipeScanner.ScanCurrentProfessionWindow()
     return count
 end
 
+local function ResolveCharacterDisplayName(charKey)
+    local meta = Profitable_DB and type(Profitable_DB.charMeta) == "table" and Profitable_DB.charMeta[charKey] or nil
+    if type(meta) == "table" and type(meta.name) == "string" and meta.name ~= "" then
+        return meta.name
+    end
+    if PF.ParseCharacterKey then
+        local parsedName = PF.ParseCharacterKey(charKey)
+        if parsedName and parsedName ~= "" then
+            return parsedName
+        end
+    end
+    return tostring(charKey or "Unknown")
+end
+
+local function CopyRecipeWithOwner(recipe, ownerCharKey, ownerName, isAlt)
+    local copy = {}
+    for k, v in pairs(recipe) do
+        copy[k] = v
+    end
+    copy.crafterCharKey = ownerCharKey
+    copy.crafterName = ownerName
+    copy.isAltRecipe = (isAlt == true)
+    copy.knownBy = {
+        {
+            charKey = ownerCharKey,
+            name = ownerName,
+            isCurrent = (not isAlt),
+        }
+    }
+    return copy
+end
+
+local function AppendKnownBy(existing, ownerCharKey, ownerName, isAlt)
+    if type(existing) ~= "table" then return end
+    existing.knownBy = existing.knownBy or {}
+    for _, row in ipairs(existing.knownBy) do
+        if row.charKey == ownerCharKey then
+            return
+        end
+    end
+    table.insert(existing.knownBy, {
+        charKey = ownerCharKey,
+        name = ownerName,
+        isCurrent = (not isAlt),
+    })
+end
+
 local function BuildKnownRecipesAndIndex()
     local list = {}
     local byOutput = {}
@@ -1444,9 +1512,13 @@ local function BuildKnownRecipesAndIndex()
     local knownProfessions = {}
     local profNames, profNamesLower, skillLineIds, hasAuthData, skillRanks = GetCurrentCharacterProfessions()
     local currentCharKey = PF.GetCharacterKey()
+    local currentFaction = PF.GetCharacterFaction and PF.GetCharacterFaction() or nil
+    local currentRealm = PF.GetCharacterRealm and PF.GetCharacterRealm() or nil
 
-    local function AddFromTable(tbl, enforceCurrentChar)
+    local function AddFromTable(tbl, ownerCharKey, enforceCurrentChar)
         if type(tbl) ~= "table" then return end
+        local isAlt = (ownerCharKey ~= currentCharKey)
+        local ownerName = ResolveCharacterDisplayName(ownerCharKey)
         local keysToPrune = nil
         for key, recipe in pairs(tbl) do
             if type(recipe) == "table" and recipe.outputItemId and recipe.learned ~= false then
@@ -1456,13 +1528,21 @@ local function BuildKnownRecipesAndIndex()
                 if enforceCurrentChar and not IsRecipeLearnedByCurrentCharacter(recipe, profNames, profNamesLower, skillLineIds, hasAuthData) then
                     keysToPrune = keysToPrune or {}
                     table.insert(keysToPrune, key)
-                elseif not byOutput[recipe.outputItemId] then
-                    byOutput[recipe.outputItemId] = recipe
-                    if recipe.profession and not INVALID_CRAFTING_PROFESSIONS[recipe.profession] then
-                        hasProfession[recipe.profession] = true
-                        knownProfessions[recipe.profession] = math.max(knownProfessions[recipe.profession] or 0, recipe.skillReq or 1)
+                else
+                    local existing = byOutput[recipe.outputItemId]
+                    if not existing then
+                        local entry = CopyRecipeWithOwner(recipe, ownerCharKey, ownerName, isAlt)
+                        byOutput[recipe.outputItemId] = entry
+                        if entry.profession and not INVALID_CRAFTING_PROFESSIONS[entry.profession] then
+                            hasProfession[entry.profession] = true
+                            if not isAlt then
+                                knownProfessions[entry.profession] = math.max(knownProfessions[entry.profession] or 0, entry.skillReq or 1)
+                            end
+                        end
+                        table.insert(list, entry)
+                    else
+                        AppendKnownBy(existing, ownerCharKey, ownerName, isAlt)
                     end
-                    table.insert(list, recipe)
                 end
             end
         end
@@ -1474,16 +1554,23 @@ local function BuildKnownRecipesAndIndex()
     end
 
     if Profitable_DB and Profitable_DB.charRecipes then
+        AddFromTable(Profitable_DB.charRecipes[currentCharKey], currentCharKey, true)
         if Profitable_DB.settings and Profitable_DB.settings.includeAllCharRecipes then
+            local altKeys = {}
             for cKey, charTbl in pairs(Profitable_DB.charRecipes) do
-                AddFromTable(charTbl, cKey == currentCharKey)
+                if cKey ~= currentCharKey and type(charTbl) == "table"
+                    and (not PF.IsCharacterMailable or PF.IsCharacterMailable(cKey)) then
+                    table.insert(altKeys, cKey)
+                end
             end
-        else
-            AddFromTable(Profitable_DB.charRecipes[currentCharKey], true)
+            table.sort(altKeys)
+            for _, cKey in ipairs(altKeys) do
+                AddFromTable(Profitable_DB.charRecipes[cKey], cKey, false)
+            end
         end
     end
 
-    -- Incorporate skill-matched baseline recipes and Trainer/Unlearned recipe recommendations
+    -- Incorporate skill-matched baseline recipes and Trainer/Unlearned recipe recommendations (current character only)
     local settings = (Profitable_DB and Profitable_DB.settings) or {}
     if settings.includeSkillMatchedBaselineRecipes ~= false and PF.RecipeDatabase and PF.RecipeDatabase.GetAllBaselineRecipes then
         for prof, info in pairs(skillRanks) do
@@ -1514,6 +1601,9 @@ local function BuildKnownRecipesAndIndex()
                         maxMade = base.avgMade or 1,
                         avgMade = base.avgMade or 1,
                         reagents = base.reagents,
+                        crafterCharKey = currentCharKey,
+                        crafterName = ResolveCharacterDisplayName(currentCharKey),
+                        isAltRecipe = false,
                     }
                     byOutput[base.outputItemId] = baseRec
                     hasProfession[base.profession] = true
@@ -1527,6 +1617,9 @@ local function BuildKnownRecipesAndIndex()
         count = #list,
         dbRef = Profitable_DB,
         charRecipesRef = Profitable_DB and Profitable_DB.charRecipes,
+        charKey = currentCharKey,
+        faction = currentFaction,
+        realm = currentRealm,
         includeAlts = (settings.includeAllCharRecipes == true),
         includeBase = (settings.includeSkillMatchedBaselineRecipes ~= false),
         includeTrainer = (settings.includeTrainerRecommendations ~= false),
@@ -1538,6 +1631,77 @@ local function BuildKnownRecipesAndIndex()
         byOutput = byOutput,
         hasProfession = hasProfession,
     }
+end
+
+function PF.RecipeScanner.GetRememberedCharactersSummary()
+    local currentCharKey = PF.GetCharacterKey()
+    local charRecipesTbl = (Profitable_DB and type(Profitable_DB.charRecipes) == "table") and Profitable_DB.charRecipes or {}
+
+    local charKeys = { currentCharKey }
+    local seenKeys = { [currentCharKey] = true }
+    for cKey, tbl in pairs(charRecipesTbl) do
+        if not seenKeys[cKey] and type(tbl) == "table"
+            and (not PF.IsCharacterMailable or PF.IsCharacterMailable(cKey)) then
+            seenKeys[cKey] = true
+            table.insert(charKeys, cKey)
+        end
+    end
+
+    local chars = {}
+    local currentOutputs = {}
+    local allOutputs = {}
+
+    for _, cKey in ipairs(charKeys) do
+        local tbl = type(charRecipesTbl[cKey]) == "table" and charRecipesTbl[cKey] or {}
+        local count = 0
+        local profSet = {}
+        local isCurrent = (cKey == currentCharKey)
+        for _, rec in pairs(tbl) do
+            if type(rec) == "table" and rec.outputItemId and rec.learned ~= false then
+                count = count + 1
+                allOutputs[rec.outputItemId] = true
+                if isCurrent then
+                    currentOutputs[rec.outputItemId] = true
+                end
+                local pName = rec.profession
+                if type(pName) == "string" and pName ~= "" and not INVALID_CRAFTING_PROFESSIONS[pName] then
+                    profSet[pName] = true
+                end
+            end
+        end
+
+        local profList = {}
+        for pName in pairs(profSet) do
+            table.insert(profList, pName)
+        end
+        table.sort(profList)
+
+        table.insert(chars, {
+            charKey = cKey,
+            name = ResolveCharacterDisplayName(cKey),
+            isCurrent = isCurrent,
+            recipeCount = count,
+            professions = profList,
+        })
+    end
+
+    local totalUnique = 0
+    local altOnlyCount = 0
+    for outId in pairs(allOutputs) do
+        totalUnique = totalUnique + 1
+        if not currentOutputs[outId] then
+            altOnlyCount = altOnlyCount + 1
+        end
+    end
+
+    table.sort(chars, function(a, b)
+        if a.isCurrent ~= b.isCurrent then
+            return a.isCurrent
+        end
+        return tostring(a.name) < tostring(b.name)
+    end)
+
+    return chars, totalUnique, altOnlyCount
 end
 
 function PF.RecipeScanner.BeginBatchLookup()
@@ -1570,9 +1734,15 @@ end
 
 function PF.RecipeScanner.GetKnownRecipeCount()
     local settings = (Profitable_DB and Profitable_DB.settings) or {}
+    local currentCharKey = PF.GetCharacterKey()
+    local currentFaction = PF.GetCharacterFaction and PF.GetCharacterFaction() or nil
+    local currentRealm = PF.GetCharacterRealm and PF.GetCharacterRealm() or nil
     if recipeCountCache
         and recipeCountCache.dbRef == Profitable_DB
         and recipeCountCache.charRecipesRef == (Profitable_DB and Profitable_DB.charRecipes)
+        and recipeCountCache.charKey == currentCharKey
+        and recipeCountCache.faction == currentFaction
+        and recipeCountCache.realm == currentRealm
         and recipeCountCache.includeAlts == (settings.includeAllCharRecipes == true)
         and recipeCountCache.includeBase == (settings.includeSkillMatchedBaselineRecipes ~= false)
         and recipeCountCache.includeTrainer == (settings.includeTrainerRecommendations ~= false)
@@ -2607,11 +2777,62 @@ function PF.RecipeScanner.DebugDump()
     return nil
 end
 
+local function MaybePrintUnscannedProfessionReminder()
+    if printedScanReminder then return end
+    if _G.IsLoggedIn and not _G.IsLoggedIn() then return end
+    if type(Profitable_DB) ~= "table" then return end
+
+    local charKey = PF.GetCharacterKey()
+    local charRecipes = type(Profitable_DB.charRecipes) == "table" and Profitable_DB.charRecipes[charKey] or nil
+    local scannedByLine = {}
+    if type(charRecipes) == "table" then
+        for _, rec in pairs(charRecipes) do
+            if type(rec) == "table" and rec.learned ~= false then
+                local sLine = rec.skillLine or PF.RecipeDatabase.ResolveSkillLineId(rec.professionId or rec.profession)
+                if sLine then
+                    scannedByLine[sLine] = (scannedByLine[sLine] or 0) + 1
+                end
+            end
+        end
+    end
+
+    local list = PF.RecipeScanner.GetCharacterProfessions()
+    local missingProfs = {}
+    for _, info in ipairs(list or {}) do
+        if info and info.skillLine and CRAFTING_SKILL_LINES[info.skillLine] and (scannedByLine[info.skillLine] or 0) == 0 then
+            table.insert(missingProfs, info.name or PF.RecipeDatabase.GetProfessionName(info.skillLine))
+        end
+    end
+    if #missingProfs > 0 then
+        printedScanReminder = true
+        print(string.format(
+            "|cff00ff88[Profitable]|r Tip: Open your %s window once so Profitable remembers its recipes for your alts (All Known).",
+            table.concat(missingProfs, " / ")
+        ))
+    end
+end
+
+local function ScheduleUnscannedProfessionReminder()
+    if printedScanReminder or pendingReminderTimer then return end
+    if not (_G.IsLoggedIn and _G.IsLoggedIn()) then return end
+    if _G.C_Timer and _G.C_Timer.After then
+        pendingReminderTimer = true
+        _G.C_Timer.After(5, function()
+            pendingReminderTimer = false
+            MaybePrintUnscannedProfessionReminder()
+        end)
+    end
+end
+
 function PF.RecipeScanner.Init()
     if PF.RecipeScanner._initialized then return end
     PF.RecipeScanner._initialized = true
 
+    if PF.RecordCurrentCharacterMeta then
+        PF.RecordCurrentCharacterMeta()
+    end
     PF.RecipeScanner.RepairSavedRecipeProfessions()
+    ScheduleUnscannedProfessionReminder()
 
     local frame = CreateFrame("Frame")
     if frame and frame.RegisterEvent then
@@ -2671,8 +2892,14 @@ function PF.RecipeScanner.Init()
                 return
             end
             if event == "PLAYER_ENTERING_WORLD" or event == "SKILL_LINES_CHANGED" then
+                if PF.RecordCurrentCharacterMeta then
+                    PF.RecordCurrentCharacterMeta()
+                end
                 PF.RecipeScanner.GetCharacterProfessions()
                 local changed = PF.RecipeScanner.RepairSavedRecipeProfessions()
+                if event == "PLAYER_ENTERING_WORLD" then
+                    ScheduleUnscannedProfessionReminder()
+                end
                 if changed > 0 and PF.SideWindow and PF.SideWindow.frame
                     and (not PF.SideWindow.frame.IsShown or PF.SideWindow.frame:IsShown())
                     and PF.SideWindow.Refresh then

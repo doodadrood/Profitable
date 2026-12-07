@@ -91,6 +91,7 @@ local defaultConfig = {
         repCurrencyGoal = 50,                    -- Default currency planner goal (e.g. +50 Merchant's Favor)
     },
     charRecipes = {},     -- [charKey] = { [recipeKey] = recipeTable }
+    charMeta = {},        -- [charKey] = { name, realm, faction, lastSeen }
     charSkills = {},      -- [charKey] = { [skillLine] = { name, rank, maxRank, skillLine } }
     charProfScans = {},   -- [charKey] = { [skillLine] = { scannedAt, scannedRank, recipeCount, needsRescan } }
     trainerRecipes = {},  -- [skillLine] = { [nameLower] = { name, minSkill, trainerCost, outputItemId } }
@@ -121,10 +122,74 @@ local function ApplyDefaults(target, defaults)
     end
 end
 
+function PF.GetCharacterName()
+    return (_G.UnitName and _G.UnitName("player")) or "Player"
+end
+
+function PF.GetCharacterRealm()
+    return (_G.GetRealmName and _G.GetRealmName()) or "Forever"
+end
+
+function PF.GetCharacterFaction()
+    if not _G.UnitFactionGroup then return nil end
+    local ok, faction = pcall(_G.UnitFactionGroup, "player")
+    if ok and type(faction) == "string" and faction ~= "" and faction ~= "Neutral" then
+        return faction
+    end
+    return nil
+end
+
 function PF.GetCharacterKey()
-    local name = (_G.UnitName and _G.UnitName("player")) or "Player"
-    local realm = (_G.GetRealmName and _G.GetRealmName()) or "Forever"
-    return string.format("%s-%s", tostring(name), tostring(realm))
+    return string.format("%s-%s", tostring(PF.GetCharacterName()), tostring(PF.GetCharacterRealm()))
+end
+
+function PF.ParseCharacterKey(charKey)
+    if type(charKey) ~= "string" or charKey == "" then
+        return "Unknown", nil
+    end
+    local name, realm = charKey:match("^(.+)%-([^%-]+)$")
+    if name and realm then
+        return name, realm
+    end
+    return charKey, nil
+end
+
+function PF.RecordCurrentCharacterMeta()
+    if type(Profitable_DB) ~= "table" then return nil end
+    Profitable_DB.charMeta = Profitable_DB.charMeta or {}
+    local charKey = PF.GetCharacterKey()
+    local existing = type(Profitable_DB.charMeta[charKey]) == "table" and Profitable_DB.charMeta[charKey] or {}
+    local faction = PF.GetCharacterFaction() or existing.faction
+    local meta = {
+        name = PF.GetCharacterName(),
+        realm = PF.GetCharacterRealm(),
+        faction = faction,
+        lastSeen = (_G.time and _G.time()) or 0,
+    }
+    Profitable_DB.charMeta[charKey] = meta
+    return meta
+end
+
+function PF.IsCharacterMailable(charKey)
+    if type(charKey) ~= "string" or charKey == "" then
+        return false
+    end
+    if charKey == PF.GetCharacterKey() then
+        return true
+    end
+    local meta = Profitable_DB and type(Profitable_DB.charMeta) == "table" and Profitable_DB.charMeta[charKey] or nil
+    local _, parsedRealm = PF.ParseCharacterKey(charKey)
+    local targetRealm = (type(meta) == "table" and type(meta.realm) == "string" and meta.realm ~= "") and meta.realm or parsedRealm
+    local curRealm = PF.GetCharacterRealm()
+    if targetRealm and curRealm and targetRealm:lower() ~= curRealm:lower() then
+        return false
+    end
+    local targetFaction = type(meta) == "table" and meta.faction or nil
+    local curFaction = PF.GetCharacterFaction()
+    if targetFaction and curFaction and targetFaction ~= curFaction then
+        return false
+    end
+    return true
 end
 
 -- Parses user budget input into copper.
@@ -888,5 +953,6 @@ function PF.LoadConfig(customDB)
         Profitable_DB.version = 5
     end
 
+    PF.RecordCurrentCharacterMeta()
     return Profitable_DB
 end

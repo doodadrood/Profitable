@@ -421,9 +421,12 @@ local function EnsureDetailFrame()
     if titleBtn.SetSize then titleBtn:SetSize(446, 24) end
     if titleBtn.SetPoint then titleBtn:SetPoint("TOPLEFT", detailFrame, "TOPLEFT", 14, -36) end
 
-    local titleText = titleBtn.CreateFontString and titleBtn:CreateFontString(nil, "OVERLAY", "GameFontHighlightLarge")
+    local titleText = titleBtn.CreateFontString and titleBtn:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
     if titleText then
         if titleText.SetPoint then titleText:SetPoint("LEFT", titleBtn, "LEFT", 0, 0) end
+        if titleText.SetWidth then titleText:SetWidth(452) end
+        if titleText.SetJustifyH then titleText:SetJustifyH("LEFT") end
+        if titleText.SetWordWrap then pcall(titleText.SetWordWrap, titleText, false) end
     end
     titleBtn:SetScript("OnClick", function()
         if currentOpportunity then
@@ -667,6 +670,31 @@ local function EnsureDetailFrame()
         if _G.GameTooltip then _G.GameTooltip:Hide() end
     end)
 
+    local mailAltBtn = CreateFrame("Button", "PF_DetailMailAltButton", detailFrame, "UIPanelButtonTemplate")
+    if mailAltBtn.SetSize then mailAltBtn:SetSize(160, 24) end
+    if mailAltBtn.SetPoint then mailAltBtn:SetPoint("BOTTOMLEFT", detailFrame, "BOTTOMLEFT", 14, 14) end
+    if mailAltBtn.SetText then mailAltBtn:SetText("Mail Mats to Alt") end
+    mailAltBtn:Hide()
+    mailAltBtn:SetScript("OnClick", function()
+        if currentOpportunity then
+            PF.DetailWindow.MailMatsToAlt(currentOpportunity)
+        end
+    end)
+    mailAltBtn:SetScript("OnEnter", function(self)
+        if not _G.GameTooltip or not currentOpportunity then return end
+        local crafter = currentOpportunity.crafterName or "Alt"
+        _G.GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+        _G.GameTooltip:AddLine("Mail Materials to " .. crafter, 0.4, 0.8, 1)
+        _G.GameTooltip:AddLine(string.format(
+            "Click at a Mailbox to address a mail to %s and attach shopping-list materials from your bags (up to 12 stacks).",
+            crafter
+        ), 1, 1, 1, true)
+        _G.GameTooltip:Show()
+    end)
+    mailAltBtn:SetScript("OnLeave", function()
+        if _G.GameTooltip then _G.GameTooltip:Hide() end
+    end)
+
     local searchTargetBtn = CreateFrame("Button", "PF_DetailSearchTargetButton", detailFrame, "UIPanelButtonTemplate")
     if searchTargetBtn.SetSize then searchTargetBtn:SetSize(140, 24) end
     if searchTargetBtn.SetPoint then searchTargetBtn:SetPoint("BOTTOM", detailFrame, "BOTTOM", 10, 14) end
@@ -704,6 +732,8 @@ local function EnsureDetailFrame()
         pcall(detailFrame.RegisterEvent, detailFrame, "BAG_UPDATE")
         pcall(detailFrame.RegisterEvent, detailFrame, "BAG_UPDATE_DELAYED")
         pcall(detailFrame.RegisterEvent, detailFrame, "MAIL_INBOX_UPDATE")
+        pcall(detailFrame.RegisterEvent, detailFrame, "MAIL_SHOW")
+        pcall(detailFrame.RegisterEvent, detailFrame, "MAIL_CLOSED")
         pcall(detailFrame.RegisterEvent, detailFrame, "PLAYER_MONEY")
         detailFrame:SetScript("OnEvent", function()
             PF.DetailWindow.RefreshIfShown()
@@ -724,6 +754,7 @@ local function EnsureDetailFrame()
     detailFrame.shopHeader = shopHeader
     detailFrame.recipeBtn = recipeBtn
     detailFrame.craftFinalBtn = craftFinalBtn
+    detailFrame.mailAltBtn = mailAltBtn
     detailFrame.searchTargetBtn = searchTargetBtn
     detailFrame.refreshBtn = refreshBtn
     detailFrame.snoozeBtn = snoozeBtn
@@ -837,6 +868,120 @@ function PF.DetailWindow.RevalidateActiveOpportunity(updatedItemId)
 
     PF.DetailWindow.RefreshIfShown()
     return true
+end
+
+local function GetBagSlotItem(bag, slot)
+    if _G.C_Container and _G.C_Container.GetContainerItemInfo then
+        local ok, info = pcall(_G.C_Container.GetContainerItemInfo, bag, slot)
+        if ok and type(info) == "table" then
+            local itemId = tonumber(info.itemID)
+            if not itemId and type(info.hyperlink) == "string" then
+                itemId = tonumber(info.hyperlink:match("item:(%d+)"))
+            end
+            return itemId, tonumber(info.stackCount) or 1, info.isLocked == true
+        end
+    elseif _G.GetContainerItemInfo then
+        local ok, _, itemCount, locked, _, _, _, itemLink, _, _, itemID = pcall(_G.GetContainerItemInfo, bag, slot)
+        if ok then
+            local id = tonumber(itemID) or (type(itemLink) == "string" and tonumber(itemLink:match("item:(%d+)")))
+            return id, tonumber(itemCount) or 1, locked == true
+        end
+    end
+    return nil, 0, false
+end
+
+function PF.DetailWindow.MailMatsToAlt(opp)
+    if type(opp) ~= "table" or not opp.isAltRecipe or type(opp.crafterName) ~= "string" or opp.crafterName == "" then
+        return false, "NOT_ALT_RECIPE"
+    end
+
+    local mailShown = _G.MailFrame and _G.MailFrame.IsShown and _G.MailFrame:IsShown()
+    local sendShown = _G.SendMailFrame and _G.SendMailFrame.IsShown and _G.SendMailFrame:IsShown()
+    if not (mailShown or sendShown) then
+        print("|cffffcc00[Profitable]|r Open a Mailbox first to mail materials to " .. opp.crafterName .. ".")
+        return false, "NO_MAILBOX"
+    end
+
+    if not sendShown and _G.MailFrameTab_OnClick and _G.MailFrameTab2 then
+        pcall(_G.MailFrameTab_OnClick, _G.MailFrameTab2, 2)
+    end
+
+    if _G.SendMailNameEditBox and _G.SendMailNameEditBox.SetText then
+        pcall(_G.SendMailNameEditBox.SetText, _G.SendMailNameEditBox, opp.crafterName)
+    end
+    if _G.SendMailSubjectEditBox and _G.SendMailSubjectEditBox.SetText then
+        local curSubj = (_G.SendMailSubjectEditBox.GetText and _G.SendMailSubjectEditBox:GetText()) or ""
+        if curSubj == "" then
+            pcall(_G.SendMailSubjectEditBox.SetText, _G.SendMailSubjectEditBox, "Profitable: " .. (opp.itemName or "Mats"))
+        end
+    end
+
+    local neededByItemId = {}
+    if type(opp.shoppingList) == "table" then
+        for _, item in ipairs(opp.shoppingList) do
+            if type(item) == "table" and item.itemId then
+                local qty = math.max(0, math.floor(tonumber(item.effectiveQuantity or item.totalQuantity) or 0))
+                if qty > 0 then
+                    neededByItemId[item.itemId] = (neededByItemId[item.itemId] or 0) + qty
+                end
+            end
+        end
+    end
+
+    local maxSlots = _G.ATTACHMENTS_MAX_SEND or 12
+    local attachedSlots = 0
+    if _G.GetSendMailItem then
+        for slot = 1, maxSlots do
+            local okS, r1, r2, r3, r4 = pcall(_G.GetSendMailItem, slot)
+            if okS and r1 ~= nil then
+                attachedSlots = attachedSlots + 1
+                local attachedItemId = (type(r2) == "number") and r2 or nil
+                local attachedCount = (type(r2) == "number") and tonumber(r4) or tonumber(r3) or 1
+                if attachedItemId and neededByItemId[attachedItemId] then
+                    neededByItemId[attachedItemId] = math.max(0, neededByItemId[attachedItemId] - attachedCount)
+                end
+            end
+        end
+    end
+
+    local openSlots = math.max(0, maxSlots - attachedSlots)
+    local numSlotsFn = (_G.C_Container and _G.C_Container.GetContainerNumSlots) or _G.GetContainerNumSlots
+    local useBagItemFn = (_G.C_Container and _G.C_Container.UseContainerItem) or _G.UseContainerItem
+    local attachedCount = 0
+
+    if openSlots > 0 and numSlotsFn and useBagItemFn then
+        for bag = 0, 4 do
+            if openSlots <= 0 then break end
+            local okN, numSlots = pcall(numSlotsFn, bag)
+            if okN and type(numSlots) == "number" and numSlots > 0 then
+                for slot = 1, numSlots do
+                    if openSlots <= 0 then break end
+                    local itemId, stackCount, locked = GetBagSlotItem(bag, slot)
+                    if itemId and neededByItemId[itemId] and neededByItemId[itemId] > 0 and not locked then
+                        local okUse = pcall(useBagItemFn, bag, slot)
+                        if okUse then
+                            attachedCount = attachedCount + 1
+                            openSlots = openSlots - 1
+                            neededByItemId[itemId] = math.max(0, neededByItemId[itemId] - stackCount)
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    if attachedCount > 0 then
+        print(string.format(
+            "|cff00ff88[Profitable]|r Addressed mail to %s and attached %d stack(s) of materials.",
+            opp.crafterName, attachedCount
+        ))
+    else
+        print(string.format(
+            "|cffffcc00[Profitable]|r Addressed mail to %s. No matching materials found in your bags yet (loot your AH inbox first if you just bought them).",
+            opp.crafterName
+        ))
+    end
+    return true, attachedCount
 end
 
 function PF.DetailWindow.ShowOpportunity(opp)
@@ -1259,8 +1404,11 @@ function PF.DetailWindow.RefreshIfShown()
         if opp.givesSkillUp and opp.skillUpDifficulty and PF.Formatter and PF.Formatter.GetDifficultyColor then
             skillBadge = string.format(" %s[+Skill]|r", PF.Formatter.GetDifficultyColor(opp.skillUpDifficulty))
         end
+        local altBadge = (opp.isAltRecipe and opp.crafterName)
+            and string.format(" |cff66ccff[Alt: %s]|r", opp.crafterName)
+            or ""
         if detailFrame.titleText then
-            detailFrame.titleText:SetText(string.format("%s %s (x%d) %s%s", opp.actionLabel, opp.itemLink, opp.quantity, verBadge, skillBadge))
+            detailFrame.titleText:SetText(string.format("%s %s (x%d) %s%s%s", opp.actionLabel, opp.itemLink, opp.quantity, verBadge, skillBadge, altBadge))
         end
 
         if detailFrame.metricsText then
@@ -1608,38 +1756,53 @@ function PF.DetailWindow.RefreshIfShown()
         craftBtnText = string.format("Craft %dx", math.max(1, opp.quantity or 1))
     end
 
-    if detailFrame.recipeBtn then
-        if activeRecipe then
-            detailFrame.recipeBtn:Show()
-            detailFrame.recipeBtn:SetText(string.format("Open %s", activeRecipe.profession or opp.profession or "Recipe"))
-            if detailFrame.recipeBtn.SetSize then
-                detailFrame.recipeBtn:SetSize(showFinalCraft and 116 or 145, 24)
-            end
-        else
-            detailFrame.recipeBtn:Hide()
-        end
-    end
+    local isAltPlay = (opp.isAltRecipe == true and type(opp.crafterName) == "string" and opp.crafterName ~= "" and not opp.isLevelingPlay and not opp.isRoadmap and not opp.isReputationPlay and not opp.isSupplyPlay)
 
-    if detailFrame.craftFinalBtn then
-        if showFinalCraft then
-            detailFrame.craftFinalBtn:Show()
-            detailFrame.craftFinalBtn:SetText(craftBtnText or "Craft 1x")
-            if detailFrame.craftFinalBtn.ClearAllPoints and detailFrame.craftFinalBtn.SetPoint and detailFrame.recipeBtn then
-                detailFrame.craftFinalBtn:ClearAllPoints()
-                detailFrame.craftFinalBtn:SetPoint("LEFT", detailFrame.recipeBtn, "RIGHT", 6, 0)
+    if isAltPlay then
+        if detailFrame.recipeBtn then detailFrame.recipeBtn:Hide() end
+        if detailFrame.craftFinalBtn then detailFrame.craftFinalBtn:Hide() end
+        if detailFrame.mailAltBtn then
+            detailFrame.mailAltBtn:Show()
+            local shortName = (#opp.crafterName > 12) and (opp.crafterName:sub(1, 12) .. "...") or opp.crafterName
+            detailFrame.mailAltBtn:SetText("Mail to " .. shortName)
+        end
+    else
+        if detailFrame.mailAltBtn then detailFrame.mailAltBtn:Hide() end
+        if detailFrame.recipeBtn then
+            if activeRecipe then
+                detailFrame.recipeBtn:Show()
+                detailFrame.recipeBtn:SetText(string.format("Open %s", activeRecipe.profession or opp.profession or "Recipe"))
+                if detailFrame.recipeBtn.SetSize then
+                    detailFrame.recipeBtn:SetSize(showFinalCraft and 116 or 145, 24)
+                end
+            else
+                detailFrame.recipeBtn:Hide()
             end
-        else
-            detailFrame.craftFinalBtn:Hide()
+        end
+
+        if detailFrame.craftFinalBtn then
+            if showFinalCraft then
+                detailFrame.craftFinalBtn:Show()
+                detailFrame.craftFinalBtn:SetText(craftBtnText or "Craft 1x")
+                if detailFrame.craftFinalBtn.ClearAllPoints and detailFrame.craftFinalBtn.SetPoint and detailFrame.recipeBtn then
+                    detailFrame.craftFinalBtn:ClearAllPoints()
+                    detailFrame.craftFinalBtn:SetPoint("LEFT", detailFrame.recipeBtn, "RIGHT", 6, 0)
+                end
+            else
+                detailFrame.craftFinalBtn:Hide()
+            end
         end
     end
 
     if detailFrame.searchTargetBtn then
         if detailFrame.searchTargetBtn.SetSize then
-            detailFrame.searchTargetBtn:SetSize(showFinalCraft and 126 or 140, 24)
+            detailFrame.searchTargetBtn:SetSize(isAltPlay and 156 or (showFinalCraft and 126 or 140), 24)
         end
         if detailFrame.searchTargetBtn.ClearAllPoints and detailFrame.searchTargetBtn.SetPoint then
             detailFrame.searchTargetBtn:ClearAllPoints()
-            if showFinalCraft and detailFrame.craftFinalBtn then
+            if isAltPlay and detailFrame.mailAltBtn then
+                detailFrame.searchTargetBtn:SetPoint("LEFT", detailFrame.mailAltBtn, "RIGHT", 6, 0)
+            elseif showFinalCraft and detailFrame.craftFinalBtn then
                 detailFrame.searchTargetBtn:SetPoint("LEFT", detailFrame.craftFinalBtn, "RIGHT", 6, 0)
             else
                 detailFrame.searchTargetBtn:SetPoint("BOTTOM", detailFrame, "BOTTOM", 10, 14)
@@ -1648,7 +1811,7 @@ function PF.DetailWindow.RefreshIfShown()
     end
 
     if detailFrame.refreshBtn and detailFrame.refreshBtn.SetSize then
-        detailFrame.refreshBtn:SetSize(showFinalCraft and 110 or 120, 24)
+        detailFrame.refreshBtn:SetSize((showFinalCraft and not isAltPlay) and 110 or 120, 24)
     end
 
     UpdateScrollRange()

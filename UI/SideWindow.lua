@@ -39,7 +39,8 @@ local FILTER_TAGS = {
     {
         key = "assumeCanDisenchant",
         frameName = "PF_FilterTag_Disenchant",
-        label = "Disenchant",
+        label = "DE",
+        width = 44,
         defaultVal = true,
         tooltipTitle = "Disenchant Plays ([Buy and DE] / [Craft and DE])",
         tooltipDesc = "Toggle showing plays that require disenchanting uncommon/rare/epic gear. Turn OFF on non-enchanter characters if you don't want to disenchant.",
@@ -48,6 +49,7 @@ local FILTER_TAGS = {
         key = "showCraftPlays",
         frameName = "PF_FilterTag_Craft",
         label = "Craft",
+        width = 58,
         defaultVal = true,
         tooltipTitle = "Crafting Plays ([Craft and AH] / [Craft and Vendor])",
         tooltipDesc = "Toggle showing profession crafting plays.",
@@ -56,6 +58,7 @@ local FILTER_TAGS = {
         key = "showVendorPlays",
         frameName = "PF_FilterTag_Vendor",
         label = "Vendor",
+        width = 66,
         defaultVal = true,
         tooltipTitle = "Direct Vendor Flips ([Vendor])",
         tooltipDesc = "Toggle showing items listed on the Auction House below their NPC vendor sell price.",
@@ -63,10 +66,20 @@ local FILTER_TAGS = {
     {
         key = "buyoutOnly",
         frameName = "PF_FilterTag_BuyoutOnly",
-        label = "Buyout Only",
+        label = "Buyout",
+        width = 72,
         defaultVal = true,
         tooltipTitle = "Buyout Only (Exclude Bid-Only Auctions)",
         tooltipDesc = "When ON, strictly excludes AH listings that only have a bid option and no instant buyout price.",
+    },
+    {
+        key = "includeAllCharRecipes",
+        frameName = "PF_FilterTag_AllKnown",
+        label = "All Known",
+        width = 96,
+        defaultVal = false,
+        tooltipTitle = "All Known Recipes (Same Realm & Faction)",
+        tooltipDesc = "When ON, includes crafting recipes remembered from your other same-realm, same-faction characters so you can buy mats on one character (e.g. a bank alt) and mail them to your crafter.",
     },
 }
 
@@ -137,8 +150,8 @@ local SETTINGS_OPTIONS = {
     {
         key = "includeAllCharRecipes",
         frameName = "PF_SettingRow_Alts",
-        label = "Include All Characters' Known Recipes (Alts)",
-        desc = "Use crafting recipes scanned across all characters on your account.",
+        label = "Include All Characters' Known Recipes (All Known)",
+        desc = "Use scanned recipes from all same-realm, same-faction alts (quick-toggle via [All Known]).",
         defaultVal = false,
     },
     {
@@ -900,6 +913,9 @@ function PF.SideWindow.ToggleSetting(key, defaultVal)
     end
     local cur = GetSettingBool(key, defaultVal)
     Profitable_DB.settings[key] = not cur
+    if key == "includeAllCharRecipes" and Profitable_DB.settings[key] == true and Profitable_DB.settings.showCraftPlays == false then
+        Profitable_DB.settings.showCraftPlays = true
+    end
     if key == "showDisenchantTooltip" then
         PF.SideWindow.RefreshFilterControls()
         return Profitable_DB.settings[key]
@@ -1676,12 +1692,14 @@ local function EnsureSideWindow()
         if statusText.SetText then statusText:SetText("Ready") end
     end
 
-    -- Quick-Toggle Filter Tag Bubbles Bar ([Disenchant] [Craft] [Vendor] [Buyout Only])
-    for idx, tag in ipairs(FILTER_TAGS) do
-        local xOff = 12 + ((idx - 1) * 89)
+    -- Quick-Toggle Filter Tag Bubbles Bar ([DE] [Craft] [Vendor] [Buyout] [All Known])
+    local nextPillX = 12
+    for _, tag in ipairs(FILTER_TAGS) do
+        local pillWidth = tag.width or 84
         local pill = CreateFrame("Button", tag.frameName, profitPanel)
-        if pill.SetSize then pill:SetSize(84, 20) end
-        if pill.SetPoint then pill:SetPoint("TOPLEFT", profitPanel, "TOPLEFT", xOff, -80) end
+        if pill.SetSize then pill:SetSize(pillWidth, 20) end
+        if pill.SetPoint then pill:SetPoint("TOPLEFT", profitPanel, "TOPLEFT", nextPillX, -80) end
+        nextPillX = nextPillX + pillWidth + 4
         SetBackdropSafe(pill, 0.08, 0.34, 0.22, 0.95)
 
         local labelText = pill.CreateFontString and pill:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
@@ -1699,6 +1717,24 @@ local function EnsureSideWindow()
             _G.GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
             _G.GameTooltip:AddLine(tag.tooltipTitle, 0, 1, 0.5)
             _G.GameTooltip:AddLine(tag.tooltipDesc, 1, 1, 1, true)
+            if tag.key == "includeAllCharRecipes" and PF.RecipeScanner and PF.RecipeScanner.GetRememberedCharactersSummary then
+                local chars, totalUnique, altOnlyCount = PF.RecipeScanner.GetRememberedCharactersSummary()
+                _G.GameTooltip:AddLine(" ")
+                _G.GameTooltip:AddLine("Remembered Characters (Same Realm & Faction):", 1, 0.82, 0.2)
+                for idx, c in ipairs(chars or {}) do
+                    if idx > 10 then
+                        _G.GameTooltip:AddLine(string.format("  ...and %d more characters", #chars - 10), 0.7, 0.7, 0.7)
+                        break
+                    end
+                    local youTag = c.isCurrent and " (You)" or ""
+                    local profStr = (#c.professions > 0) and (" — " .. table.concat(c.professions, ", ")) or ""
+                    _G.GameTooltip:AddLine(string.format("  %s%s: %d recipes%s", c.name, youTag, c.recipeCount or 0, profStr), 0.9, 0.9, 0.9, true)
+                end
+                if altOnlyCount and altOnlyCount > 0 then
+                    _G.GameTooltip:AddLine(string.format("Total: %d unique recipes (%d alt-only).", totalUnique or 0, altOnlyCount), 0.4, 1, 0.7)
+                end
+                _G.GameTooltip:AddLine("Tip: Log into an alt and open its profession windows once so Profitable remembers its recipes.", 0.7, 0.85, 1, true)
+            end
             _G.GameTooltip:AddLine(" ")
             _G.GameTooltip:AddLine(string.format("Current: %s — |cff00ff88Click to toggle|r", enabled and "|cff00ff00ON|r" or "|cffff5555OFF|r"), 0.8, 0.8, 0.8)
             _G.GameTooltip:Show()
@@ -2127,6 +2163,9 @@ local function PopulateRowButton(btn, opp, rankOrPrefix)
         line1 = PF.OpportunityEngine.FormatOpportunityLine(nil, opp, rankOrPrefix)
     end
     local verTag = opp.verified and "|cff00ff00[Verified]|r" or "|cffffcc00[Cached]|r"
+    local altTag = (opp.isAltRecipe and opp.crafterName)
+        and string.format(" |cff66ccff[Alt: %s]|r", opp.crafterName)
+        or ""
     local spikeTag = opp.spikeInfo and " |cffff6600[Spike Cap]|r" or ""
     local skillTag = (opp.givesSkillUp and opp.skillUpDifficulty and PF.Formatter and PF.Formatter.GetDifficultyColor)
         and string.format(" %s[+Skill]|r", PF.Formatter.GetDifficultyColor(opp.skillUpDifficulty))
@@ -2135,8 +2174,8 @@ local function PopulateRowButton(btn, opp, rankOrPrefix)
         and string.format(" |cff00ccff[%s]|r", opp.recipe.sourceHint or "Trainer")
         or ""
     local line2 = string.format(
-        "   Qty: %dx  |  ROI: %d%%  |  %s%s%s%s  —  |cff88ccffClick to expand|r",
-        opp.quantity or 1, opp.roiPercent or 0, verTag, spikeTag, skillTag, recTag
+        "   Qty: %dx  |  ROI: %d%%  |  %s%s%s%s%s  —  |cff88ccffClick to expand|r",
+        opp.quantity or 1, opp.roiPercent or 0, verTag, altTag, spikeTag, skillTag, recTag
     )
     if btn.mainText then btn.mainText:SetText(line1) end
     if btn.subText then btn.subText:SetText(line2) end
@@ -2195,8 +2234,10 @@ function PF.SideWindow.RefreshRows()
         local budgetLabel = isCapped
             and string.format("|cff00ff88%s (Cap)|r", PF.Formatter.FormatMoneyShort(effectiveBudget))
             or string.format("|cffffd100%s|r", PF.Formatter.FormatMoney(effectiveBudget))
+        local allKnownActive = Profitable_DB and Profitable_DB.settings and Profitable_DB.settings.includeAllCharRecipes == true
+        local recipeFmt = allKnownActive and "|cff00ff88%d (All)|r" or "|cff00ff88%d|r"
         sideFrame.infoText:SetText(string.format(
-            "Budget: %s  |  Recipes: |cff00ff88%d|r  |  Items: %s%s",
+            "Budget: %s  |  Recipes: " .. recipeFmt .. "  |  Items: %s%s",
             budgetLabel, recipeCount, itemsLabel, feedNote
         ))
     end

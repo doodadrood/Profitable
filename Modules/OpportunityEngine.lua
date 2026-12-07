@@ -861,6 +861,10 @@ function PF.OpportunityEngine.CalculateSteppedOpportunity(candidate, budgetCoppe
         distinctItemCount = 1,
         texture = meta and meta.texture,
         recipe = candidate.recipe,
+        crafterName = candidate.recipe and candidate.recipe.crafterName or nil,
+        crafterCharKey = candidate.recipe and candidate.recipe.crafterCharKey or nil,
+        isAltRecipe = (candidate.recipe and candidate.recipe.isAltRecipe == true) or false,
+        knownBy = candidate.recipe and candidate.recipe.knownBy or nil,
         deBreakdown = candidate.deBreakdown,
         intermediateSteps = intermediateSteps,
         quantity = units,
@@ -1178,6 +1182,28 @@ function PF.OpportunityEngine.BuildDetailedExplanation(opp)
         ))
     end
 
+    if opp.isAltRecipe and opp.crafterName then
+        local otherNames = {}
+        if type(opp.knownBy) == "table" then
+            for _, row in ipairs(opp.knownBy) do
+                if type(row) == "table" and row.charKey ~= opp.crafterCharKey and row.name and row.name ~= "" then
+                    table.insert(otherNames, row.name)
+                end
+            end
+        end
+        if #otherNames > 0 then
+            table.insert(lines, string.format(
+                "Crafter (Alt): %s (also known by: %s) — buy materials here and mail them to %s to craft.",
+                opp.crafterName, table.concat(otherNames, ", "), opp.crafterName
+            ))
+        else
+            table.insert(lines, string.format(
+                "Crafter (Alt): %s — buy materials here and mail them to %s to craft.",
+                opp.crafterName, opp.crafterName
+            ))
+        end
+    end
+
     if opp.shoppingList and (opp.distinctItemCount or 1) == 1 then
         for _, shop in ipairs(opp.shoppingList) do
             if shop.source == "AH" and shop.tiersUsed and #shop.tiersUsed > 1 then
@@ -1320,20 +1346,25 @@ function PF.OpportunityEngine.BuildAllCandidates(customOrderBooks)
 
             -- Strategy A: Direct AH Buy -> Vendor
             if allowVendorPlays and vendorSell and vendorSell > minBuyout then
-                table.insert(candidates, {
-                    actionType = "VENDOR",
-                    itemId = itemId,
-                    itemName = itemName,
-                    ahCutRate = 0,
-                    unitGrossRevenue = vendorSell,
-                    unitNetRevenue = vendorSell,
-                    unitAHCut = 0,
-                    unitDepositRisk = 0,
-                    maxUnits = maxVendorUnits,
-                    rawReagents = {
-                        { itemId = itemId, name = itemName, count = 1 },
-                    },
-                })
+                if PF.VendorDatabase.RefreshLiveVendorSell then
+                    vendorSell = PF.VendorDatabase.RefreshLiveVendorSell(itemId)
+                end
+                if vendorSell and vendorSell > minBuyout then
+                    table.insert(candidates, {
+                        actionType = "VENDOR",
+                        itemId = itemId,
+                        itemName = itemName,
+                        ahCutRate = 0,
+                        unitGrossRevenue = vendorSell,
+                        unitNetRevenue = vendorSell,
+                        unitAHCut = 0,
+                        unitDepositRisk = 0,
+                        maxUnits = maxVendorUnits,
+                        rawReagents = {
+                            { itemId = itemId, name = itemName, count = 1 },
+                        },
+                    })
+                end
             end
 
             -- Strategy B: Direct AH Buy -> Disenchant (fast pre-check skips ~85% of non-gear items before CanDisenchant)
@@ -1379,7 +1410,9 @@ function PF.OpportunityEngine.BuildAllCandidates(customOrderBooks)
             local isEquippableGear = meta and (meta.classID == 2 or meta.classID == 4) and (meta.invType and meta.invType ~= "")
 
             -- Strategy C: Craft and Vendor
-            local vendorSell = PF.VendorDatabase.GetVendorSellPrice(outId, recipe.outputLink)
+            local vendorSell = PF.VendorDatabase.RefreshLiveVendorSell
+                and PF.VendorDatabase.RefreshLiveVendorSell(outId, recipe.outputLink)
+                or PF.VendorDatabase.GetVendorSellPrice(outId, recipe.outputLink)
             local craftVendorRev = vendorSell and math.floor(vendorSell * avgMade) or 0
 
             -- Strategy D: Craft and AH (with historical spike guard when MarketFeed is present)
@@ -1486,6 +1519,11 @@ function PF.OpportunityEngine.SelectTopAndHonorableMentions(allEvaluated, limitO
     local function AnnotateSkillUp(opp)
         if not opp or opp._skillUpChecked then return opp and opp.skillUpDifficulty end
         opp._skillUpChecked = true
+        if opp.isAltRecipe == true then
+            opp.skillUpDifficulty = nil
+            opp.givesSkillUp = false
+            return nil
+        end
         local isCraft = (opp.actionType == "CRAFT_AH" or opp.actionType == "CRAFT_VENDOR" or opp.actionType == "CRAFT_DE")
         if isCraft and PF.RecipeScanner and PF.RecipeScanner.GetLiveSkillUpDifficultyForItem then
             local rec = opp.recipe
@@ -1725,7 +1763,9 @@ function PF.OpportunityEngine.ReevaluateSingleOpportunity(opp, budgetOverride)
 
     local cand = nil
     if actionType == "VENDOR" then
-        local vendorSell = PF.VendorDatabase.GetVendorSellPrice(opp.itemId, opp.itemLink)
+        local vendorSell = PF.VendorDatabase.RefreshLiveVendorSell
+            and PF.VendorDatabase.RefreshLiveVendorSell(opp.itemId, opp.itemLink)
+            or PF.VendorDatabase.GetVendorSellPrice(opp.itemId, opp.itemLink)
         if not vendorSell or vendorSell <= 0 then return nil end
         cand = {
             actionType = "VENDOR",
@@ -1748,7 +1788,9 @@ function PF.OpportunityEngine.ReevaluateSingleOpportunity(opp, budgetOverride)
         local isEquippableGear = meta and (meta.classID == 2 or meta.classID == 4) and (meta.invType and meta.invType ~= "")
 
         if actionType == "CRAFT_VENDOR" then
-            local vendorSell = PF.VendorDatabase.GetVendorSellPrice(outId, recipe.outputLink or opp.itemLink)
+            local vendorSell = PF.VendorDatabase.RefreshLiveVendorSell
+                and PF.VendorDatabase.RefreshLiveVendorSell(outId, recipe.outputLink or opp.itemLink)
+                or PF.VendorDatabase.GetVendorSellPrice(outId, recipe.outputLink or opp.itemLink)
             local rev = vendorSell and math.floor(vendorSell * avgMade) or 0
             if rev <= 0 then return nil end
             cand = {
