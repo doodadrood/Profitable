@@ -2431,15 +2431,8 @@ local function CloseBackgroundTradeSkillWindow()
     if _G.InCombatLockdown and _G.InCombatLockdown() then return end
     if _G.C_TradeSkillUI and type(_G.C_TradeSkillUI.CloseTradeSkill) == "function" then
         pcall(_G.C_TradeSkillUI.CloseTradeSkill)
-    end
-    if _G.ProfessionsFrame and _G.ProfessionsFrame.Hide then
-        pcall(_G.ProfessionsFrame.Hide, _G.ProfessionsFrame)
-    end
-    if _G.CloseTradeSkill then
+    elseif _G.CloseTradeSkill then
         pcall(_G.CloseTradeSkill)
-    end
-    if _G.TradeSkillFrame and _G.TradeSkillFrame.Hide then
-        pcall(_G.TradeSkillFrame.Hide, _G.TradeSkillFrame)
     end
 end
 

@@ -902,8 +902,9 @@ function PF.DetailWindow.MailMatsToAlt(opp)
         return false, "NO_MAILBOX"
     end
 
-    if not sendShown and _G.MailFrameTab_OnClick and _G.MailFrameTab2 then
-        pcall(_G.MailFrameTab_OnClick, _G.MailFrameTab2, 2)
+    if not sendShown then
+        print("|cffffcc00[Profitable]|r Switch to the 'Send Mail' tab in your Mailbox, then click 'Mail to " .. opp.crafterName .. "' again.")
+        return false, "SWITCH_TO_SEND_MAIL"
     end
 
     if _G.SendMailNameEditBox and _G.SendMailNameEditBox.SetText then
