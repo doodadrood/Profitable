@@ -127,10 +127,14 @@ end
 local function BuildItemNameIndex()
     local byNameLower = {}
     local writItems = {}
+    local byIdName = {}
 
     local function register(itemId, name, itemLevel)
         if type(itemId) ~= "number" or itemId <= 0 or type(name) ~= "string" or name == "" then
             return
+        end
+        if not byIdName[itemId] then
+            byIdName[itemId] = name
         end
         local lower = name:lower()
         if not byNameLower[lower] then
@@ -175,7 +179,42 @@ local function BuildItemNameIndex()
         end
     end
 
-    return byNameLower, writItems
+    return byNameLower, writItems, byIdName
+end
+
+local function LookupKnownItemName(itemId, byIdName)
+    if type(itemId) ~= "number" or itemId <= 0 then
+        return nil
+    end
+    if type(byIdName) == "table" and type(byIdName[itemId]) == "string" and byIdName[itemId] ~= "" then
+        return byIdName[itemId]
+    end
+    local cached = Profitable_DB and Profitable_DB.itemCache and Profitable_DB.itemCache[itemId]
+    if type(cached) == "table" and type(cached.name) == "string" and cached.name ~= "" then
+        return cached.name
+    end
+    if _G.GetItemInfo then
+        local ok, name = pcall(_G.GetItemInfo, itemId)
+        if ok and type(name) == "string" and name ~= "" then
+            return name
+        end
+    end
+    return nil
+end
+
+local function ResolveVerifiedWritTargetId(targetItemId, targetItemName, byNameLower, byIdName)
+    if type(targetItemName) ~= "string" or targetItemName == "" then
+        return targetItemId
+    end
+    local match = byNameLower and byNameLower[targetItemName:lower()]
+    if targetItemId and targetItemId > 0 then
+        local knownName = LookupKnownItemName(targetItemId, byIdName)
+        if knownName and knownName:lower() ~= targetItemName:lower() then
+            return match and match.itemId or nil
+        end
+        return targetItemId
+    end
+    return match and match.itemId or nil
 end
 
 local function FindKnownRecipeForOutput(outputItemId)
@@ -396,8 +435,14 @@ end
 -- ============================================================================
 
 function PF.ReputationEngine.EvaluateCraftsmanWrit(writ, options)
-    if type(writ) ~= "table" or not writ.writItemId or not writ.repReward or writ.repReward <= 0 then
+    if type(writ) ~= "table" or not writ.writItemId or not writ.targetItemId or not writ.repReward or writ.repReward <= 0 then
         return nil
+    end
+    if type(writ.targetItemName) == "string" and writ.targetItemName ~= "" then
+        local knownName = LookupKnownItemName(writ.targetItemId)
+        if knownName and knownName:lower() ~= writ.targetItemName:lower() then
+            return nil
+        end
     end
     options = options or {}
 
@@ -530,7 +575,7 @@ function PF.ReputationEngine.CollectCandidateWrits(options)
         return options.writs
     end
 
-    local byNameLower, scannedWrits = BuildItemNameIndex()
+    local byNameLower, scannedWrits, byIdName = BuildItemNameIndex()
     local candidates = {}
     local seenWritId = {}
 
@@ -544,11 +589,15 @@ function PF.ReputationEngine.CollectCandidateWrits(options)
             end
         end
         if resolvedWritId and not seenWritId[resolvedWritId] then
-            seenWritId[resolvedWritId] = true
-            local copy = {}
-            for k, v in pairs(w) do copy[k] = v end
-            copy.writItemId = resolvedWritId
-            table.insert(candidates, copy)
+            local verifiedTargetId = ResolveVerifiedWritTargetId(w.targetItemId, w.targetItemName, byNameLower, byIdName)
+            if verifiedTargetId then
+                seenWritId[resolvedWritId] = true
+                local copy = {}
+                for k, v in pairs(w) do copy[k] = v end
+                copy.writItemId = resolvedWritId
+                copy.targetItemId = verifiedTargetId
+                table.insert(candidates, copy)
+            end
         end
     end
 
@@ -556,7 +605,12 @@ function PF.ReputationEngine.CollectCandidateWrits(options)
         if not seenWritId[writId] then
             local curatedByTarget = PF.ReputationDatabase.GetCraftsmanWritByTargetName(discovered.targetItemName)
             local targetMatch = byNameLower[discovered.targetItemName:lower()]
-            local targetItemId = (curatedByTarget and curatedByTarget.targetItemId) or (targetMatch and targetMatch.itemId)
+            local targetItemId = ResolveVerifiedWritTargetId(
+                curatedByTarget and curatedByTarget.targetItemId or nil,
+                discovered.targetItemName,
+                byNameLower,
+                byIdName
+            ) or (targetMatch and targetMatch.itemId)
             if targetItemId then
                 local tier, repReward, reqLevel
                 if curatedByTarget then

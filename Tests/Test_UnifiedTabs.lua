@@ -377,6 +377,84 @@ return function(Assert, Mock)
     Assert(evalCraftWrit.givesSkillUp == true and evalCraftWrit.skillUpDifficulty == "ORANGE",
         "Craftable writ detects triple-dip profession skill-up bonus ([+Skill])")
 
+    -- Verify all 8 corrected Craftsman's Writ targetItemIds in ReputationDatabase
+    local expectedWritIds = {
+        ["Golden Scale Gauntlets"]    = 9366,
+        ["Dark Leather Tunic"]        = 2317,
+        ["Big Bronze Knife"]          = 3848,
+        ["Elixir of Defense"]         = 8951,
+        ["Wicked Mithril Blade"]      = 7943,
+        ["Barbaric Gloves"]           = 4254,
+        ["Wild Leather Shoulders"]    = 8210,
+        ["Enchanted Mageweave Pouch"] = 22246,
+    }
+    for tName, expectedId in pairs(expectedWritIds) do
+        local entry = PF.ReputationDatabase.GetCraftsmanWritByTargetName(tName)
+        Assert(entry ~= nil and entry.targetItemId == expectedId,
+            "Curated writ '" .. tName .. "' uses verified targetItemId " .. tostring(expectedId))
+    end
+
+    -- Runtime targetItemName mismatch guard in EvaluateCraftsmanWrit & CollectCandidateWrits
+    local prevCache3842 = _G.Profitable_DB.itemCache[3842]
+    local prevCache9366 = _G.Profitable_DB.itemCache[9366]
+    local prevCache264901 = _G.Profitable_DB.itemCache[264901]
+    local prevPrice3842 = _G.PCF_DB.prices[3842]
+    local prevPrice264901 = _G.PCF_DB.prices[264901]
+
+    _G.Profitable_DB.itemCache[3842] = { name = "Green Iron Leggings" }
+    _G.Profitable_DB.itemCache[9366] = { name = "Golden Scale Gauntlets" }
+    _G.Profitable_DB.itemCache[264901] = { name = "Craftsman's Writ: Golden Scale Gauntlets" }
+    _G.PCF_DB.prices[3842] = { minBuyout = 3000, lastUpdated = Mock.currentTime }
+    _G.PCF_DB.prices[264901] = { minBuyout = 99, lastUpdated = Mock.currentTime }
+
+    local mismatchedWritEval = PF.ReputationEngine.EvaluateCraftsmanWrit({
+        writItemId = 264901,
+        writName = "Craftsman's Writ: Golden Scale Gauntlets",
+        tier = "Expert",
+        repReward = 125,
+        reqLevel = 20,
+        targetItemId = 3842,
+        targetItemName = "Golden Scale Gauntlets",
+        quantity = 1,
+        profession = "Blacksmithing",
+    })
+    Assert(mismatchedWritEval == nil,
+        "EvaluateCraftsmanWrit rejects writ when cached item name contradicts targetItemName")
+
+    local gsWritEntry = PF.ReputationDatabase.GetCraftsmanWritByTargetName("Golden Scale Gauntlets")
+    local origGsTargetId = gsWritEntry.targetItemId
+    gsWritEntry.targetItemId = 3842
+
+    local healedCandidates = PF.ReputationEngine.CollectCandidateWrits()
+    local healedGs = nil
+    for _, c in ipairs(healedCandidates) do
+        if c.writName == "Craftsman's Writ: Golden Scale Gauntlets" then
+            healedGs = c
+            break
+        end
+    end
+    Assert(healedGs ~= nil and healedGs.targetItemId == 9366,
+        "CollectCandidateWrits auto-heals contradicted targetItemId via targetItemName lookup")
+
+    _G.Profitable_DB.itemCache[9366] = nil
+    local skippedCandidates = PF.ReputationEngine.CollectCandidateWrits()
+    local skippedGs = nil
+    for _, c in ipairs(skippedCandidates) do
+        if c.writName == "Craftsman's Writ: Golden Scale Gauntlets" then
+            skippedGs = c
+            break
+        end
+    end
+    Assert(skippedGs == nil,
+        "CollectCandidateWrits skips contradicted writ when no matching target item is cached")
+
+    gsWritEntry.targetItemId = origGsTargetId
+    _G.Profitable_DB.itemCache[3842] = prevCache3842
+    _G.Profitable_DB.itemCache[9366] = prevCache9366
+    _G.Profitable_DB.itemCache[264901] = prevCache264901
+    _G.PCF_DB.prices[3842] = prevPrice3842
+    _G.PCF_DB.prices[264901] = prevPrice264901
+
     -- Extensible Custom Reputation / Currency Provider Registration!
     local registered = PF_API.RegisterReputationProvider({
         id = "THORIUM_BROTHERHOOD",
