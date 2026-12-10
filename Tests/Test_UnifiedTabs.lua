@@ -162,10 +162,10 @@ return function(Assert, Mock)
     Assert(#profOnlyPlays == 1 and profOnlyPlays[1].recipeId == 90001,
         "Profitable Only filter strictly excludes loss-making leveling plays and keeps profitable skill-up plays")
 
-    -- Test DE Recovery mode (Iridescent Hammer 5541, ilvl 28 Uncommon Weapon -> Soul Dust / Greater Astral Essence)
+    -- Test DE Recovery mode (Iridescent Hammer 5541, ilvl 28 Uncommon Weapon -> Soul Dust / Greater Magic Essence)
     _G.PCF_DB.prices[11083] = { minBuyout = 3000, lastUpdated = Mock.currentTime } -- Soul Dust 30s
-    _G.PCF_DB.prices[11082] = { minBuyout = 9000, lastUpdated = Mock.currentTime } -- Greater Astral Essence 90s
-    _G.PCF_DB.prices[10978] = { minBuyout = 8000, lastUpdated = Mock.currentTime } -- Small Glimmering Shard 80s
+    _G.PCF_DB.prices[10939] = { minBuyout = 9000, lastUpdated = Mock.currentTime } -- Greater Magic Essence 90s
+    _G.PCF_DB.prices[11084] = { minBuyout = 8000, lastUpdated = Mock.currentTime } -- Large Glimmering Shard 80s
     local deLevelRecipe = {
         recipeId = 90004,
         name = "Iridescent Hammer",

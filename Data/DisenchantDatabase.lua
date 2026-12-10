@@ -65,7 +65,7 @@ local UNCOMMON_BRACKETS = {
     {
         minIlvl = 21, maxIlvl = 25,
         dustId = 10940, dustMin = 4, dustMax = 6,
-        essenceId = 10998, essenceMin = 1, essenceMax = 2,
+        essenceId = 10998, weapEssenceId = 10939, essenceMin = 1, essenceMax = 2, -- WoW: Forever weapons iLvl 21-25 roll Greater Magic Essence
         shardId = 10978,
         armorDustProb = 0.75, armorEssProb = 0.15, armorShardProb = 0.10,
         weapDustProb  = 0.15, weapEssProb  = 0.75, weapShardProb  = 0.10,
@@ -73,7 +73,7 @@ local UNCOMMON_BRACKETS = {
     {
         minIlvl = 26, maxIlvl = 30,
         dustId = 11083, dustMin = 1, dustMax = 2,
-        essenceId = 11082, essenceMin = 1, essenceMax = 2,
+        essenceId = 11082, weapEssenceId = 10939, essenceMin = 1, essenceMax = 2, -- WoW: Forever weapons iLvl 26-30 roll Greater Magic Essence
         shardId = 11084,
         armorDustProb = 0.75, armorEssProb = 0.20, armorShardProb = 0.05,
         weapDustProb  = 0.20, weapEssProb  = 0.75, weapShardProb  = 0.05,
@@ -115,36 +115,52 @@ local UNCOMMON_BRACKETS = {
         dustId = 11176, dustMin = 2, dustMax = 5,
         essenceId = 16202, essenceMin = 1, essenceMax = 2,
         shardId = 14343,
-        armorDustProb = 0.75, armorEssProb = 0.20, armorShardProb = 0.05,
-        weapDustProb  = 0.20, weapEssProb  = 0.75, weapShardProb  = 0.05,
+        armorDustProb = 0.75, armorEssProb = 0.22, armorShardProb = 0.03,
+        weapDustProb  = 0.22, weapEssProb  = 0.75, weapShardProb  = 0.03,
     },
     {
         minIlvl = 56, maxIlvl = 60,
         dustId = 16204, dustMin = 1, dustMax = 2,
         essenceId = 16203, essenceMin = 1, essenceMax = 2,
         shardId = 14344,
-        armorDustProb = 0.75, armorEssProb = 0.20, armorShardProb = 0.05,
-        weapDustProb  = 0.20, weapEssProb  = 0.75, weapShardProb  = 0.05,
+        armorDustProb = 0.75, armorEssProb = 0.22, armorShardProb = 0.03,
+        weapDustProb  = 0.22, weapEssProb  = 0.75, weapShardProb  = 0.03,
     },
     {
         minIlvl = 61, maxIlvl = 999,
         dustId = 16204, dustMin = 2, dustMax = 5,
         essenceId = 16203, essenceMin = 2, essenceMax = 3,
         shardId = 14344,
-        armorDustProb = 0.75, armorEssProb = 0.20, armorShardProb = 0.05,
-        weapDustProb  = 0.20, weapEssProb  = 0.75, weapShardProb  = 0.05,
+        armorDustProb = 0.75, armorEssProb = 0.22, armorShardProb = 0.03,
+        weapDustProb  = 0.22, weapEssProb  = 0.75, weapShardProb  = 0.03,
     },
 }
 
 local RARE_BRACKETS = {
-    { minIlvl = 1,  maxIlvl = 25, shardId = 10978, shardProb = 1.00 },
+    {
+        minIlvl = 1, maxIlvl = 15,
+        dustId = 10940, dustMin = 2, dustMax = 3,
+        essenceId = 10938, essenceMin = 2, essenceMax = 3,
+        shardId = nil,
+        armorDustProb = 0.80, armorEssProb = 0.20, armorShardProb = 0.00,
+        weapDustProb  = 0.20, weapEssProb  = 0.80, weapShardProb  = 0.00,
+    },
+    {
+        minIlvl = 16, maxIlvl = 20,
+        dustId = 10940, dustMin = 3, dustMax = 4,
+        essenceId = 10939, essenceMin = 2, essenceMax = 3,
+        shardId = 10978,
+        armorDustProb = 0.75, armorEssProb = 0.20, armorShardProb = 0.05,
+        weapDustProb  = 0.20, weapEssProb  = 0.75, weapShardProb  = 0.05,
+    },
+    { minIlvl = 21, maxIlvl = 25, shardId = 10978, shardProb = 1.00 },
     { minIlvl = 26, maxIlvl = 30, shardId = 11084, shardProb = 1.00 },
     { minIlvl = 31, maxIlvl = 35, shardId = 11138, shardProb = 1.00 },
     { minIlvl = 36, maxIlvl = 40, shardId = 11139, shardProb = 1.00 },
     { minIlvl = 41, maxIlvl = 45, shardId = 11177, shardProb = 1.00 },
     { minIlvl = 46, maxIlvl = 50, shardId = 11178, shardProb = 1.00 },
-    { minIlvl = 51, maxIlvl = 55, shardId = 14343, shardProb = 0.995, nexusProb = 0.005 },
-    { minIlvl = 56, maxIlvl = 999, shardId = 14344, shardProb = 0.995, nexusProb = 0.005 },
+    { minIlvl = 51, maxIlvl = 55, shardId = 14343, shardProb = 1.00 },
+    { minIlvl = 56, maxIlvl = 999, shardId = 14344, shardProb = 1.00 },
 }
 
 local EPIC_BRACKETS = {
@@ -223,9 +239,10 @@ function PF.DisenchantDatabase.GetDisenchantDrops(itemId, itemLink, ignoreSettin
                         avgQty = (b.dustMin + b.dustMax) / 2,
                     })
                 end
-                if b.essenceId and essProb > 0 then
+                local essenceId = (isWeapon and b.weapEssenceId) or b.essenceId
+                if essenceId and essProb > 0 then
                     table.insert(drops, {
-                        itemId = b.essenceId,
+                        itemId = essenceId,
                         prob = essProb,
                         minQty = b.essenceMin,
                         maxQty = b.essenceMax,
@@ -247,21 +264,54 @@ function PF.DisenchantDatabase.GetDisenchantDrops(itemId, itemLink, ignoreSettin
     elseif quality == 3 then
         for _, b in ipairs(RARE_BRACKETS) do
             if ilvl >= b.minIlvl and ilvl <= b.maxIlvl then
-                table.insert(drops, {
-                    itemId = b.shardId,
-                    prob = b.shardProb,
-                    minQty = 1,
-                    maxQty = 1,
-                    avgQty = 1.0,
-                })
-                if b.nexusProb and b.nexusProb > 0 then
+                if b.dustId or b.essenceId then
+                    local dustProb = isWeapon and b.weapDustProb or b.armorDustProb
+                    local essProb = isWeapon and b.weapEssProb or b.armorEssProb
+                    local shardProb = isWeapon and b.weapShardProb or b.armorShardProb
+                    if b.dustId and dustProb and dustProb > 0 then
+                        table.insert(drops, {
+                            itemId = b.dustId,
+                            prob = dustProb,
+                            minQty = b.dustMin,
+                            maxQty = b.dustMax,
+                            avgQty = (b.dustMin + b.dustMax) / 2,
+                        })
+                    end
+                    if b.essenceId and essProb and essProb > 0 then
+                        table.insert(drops, {
+                            itemId = b.essenceId,
+                            prob = essProb,
+                            minQty = b.essenceMin,
+                            maxQty = b.essenceMax,
+                            avgQty = (b.essenceMin + b.essenceMax) / 2,
+                        })
+                    end
+                    if b.shardId and shardProb and shardProb > 0 then
+                        table.insert(drops, {
+                            itemId = b.shardId,
+                            prob = shardProb,
+                            minQty = 1,
+                            maxQty = 1,
+                            avgQty = 1.0,
+                        })
+                    end
+                else
                     table.insert(drops, {
-                        itemId = 20725,
-                        prob = b.nexusProb,
+                        itemId = b.shardId,
+                        prob = b.shardProb,
                         minQty = 1,
                         maxQty = 1,
                         avgQty = 1.0,
                     })
+                    if b.nexusProb and b.nexusProb > 0 then
+                        table.insert(drops, {
+                            itemId = 20725,
+                            prob = b.nexusProb,
+                            minQty = 1,
+                            maxQty = 1,
+                            avgQty = 1.0,
+                        })
+                    end
                 end
                 break
             end

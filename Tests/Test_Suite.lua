@@ -77,8 +77,9 @@ Assert(PF.DisenchantDatabase.EvaluateDisenchant(249234, nil, PF.OpportunityEngin
 _G.Profitable_DB.itemCache[249234] = nil
 
 -- Set enchanting mat prices in PCF_DB:
--- Iridescent Hammer (5541) is ilvl 28 Uncommon Weapon:
--- 75% Greater Astral Essence (11082, 1-2 avg 1.5), 20% Soul Dust (11083, 1-2 avg 1.5), 5% Large Glimmering Shard (11084, 1)
+-- Iridescent Hammer (5541) is ilvl 28 Uncommon Weapon (WoW: Forever iLvl 21-30 weapons roll Greater Magic Essence):
+-- 75% Greater Magic Essence (10939, 1-2 avg 1.5), 20% Soul Dust (11083, 1-2 avg 1.5), 5% Large Glimmering Shard (11084, 1)
+_G.PCF_DB.prices[10939] = { minBuyout = 40000, count = 20, lastUpdated = Mock.currentTime } -- 4g ea
 _G.PCF_DB.prices[11082] = { minBuyout = 40000, count = 20, lastUpdated = Mock.currentTime } -- 4g ea
 _G.PCF_DB.prices[11083] = { minBuyout = 5000,  count = 50, lastUpdated = Mock.currentTime } -- 50s ea
 _G.PCF_DB.prices[11084] = { minBuyout = 80000, count = 10, lastUpdated = Mock.currentTime } -- 8g ea
@@ -88,12 +89,55 @@ local deHammer = PF.DisenchantDatabase.EvaluateDisenchant(5541, nil, PF.Opportun
 -- Expected net (after 5% cut): 50500 * 0.95 = 47975
 Assert(deHammer ~= nil and deHammer.grossValue == 50500 and deHammer.netValue == 47975, "Compute exact expected DE value for Iridescent Hammer")
 
+-- Regression: WoW: Forever Uncommon Weapons iLvl 21-30 roll Greater Magic Essence (10939),
+-- while Uncommon Armor iLvl 21-25 / 26-30 still roll Lesser / Greater Astral Essence (10998 / 11082).
+_G.Profitable_DB.itemCache[285212] = {
+    name = "Foulmountain Family Hammer",
+    quality = 2,
+    itemLevel = 29,
+    classID = 2,
+    invType = "INVTYPE_WEAPON",
+    vendorSell = 2,
+}
+local dropsFoulmountain = PF.DisenchantDatabase.GetDisenchantDrops(285212)
+Assert(dropsFoulmountain ~= nil and dropsFoulmountain[2].itemId == 10939 and dropsFoulmountain[2].prob == 0.75,
+    "Foulmountain Family Hammer (iLvl 29 weapon) rolls 75% Greater Magic Essence (10939)")
+_G.Profitable_DB.itemCache[285212] = nil
+
+_G.Profitable_DB.itemCache[99924] = {
+    name = "Test iLvl 24 Armor",
+    quality = 2,
+    itemLevel = 24,
+    classID = 4,
+    invType = "INVTYPE_CHEST",
+    vendorSell = 100,
+}
+local dropsArmor24 = PF.DisenchantDatabase.GetDisenchantDrops(99924)
+Assert(dropsArmor24 ~= nil and dropsArmor24[2].itemId == 10998 and dropsArmor24[2].prob == 0.15,
+    "Uncommon Armor iLvl 21-25 still rolls 15% Lesser Astral Essence (10998)")
+_G.Profitable_DB.itemCache[99924] = nil
+
+_G.Profitable_DB.itemCache[99918] = {
+    name = "Test iLvl 18 Rare Weapon",
+    quality = 3,
+    itemLevel = 18,
+    classID = 2,
+    invType = "INVTYPE_WEAPON",
+    vendorSell = 100,
+}
+local dropsRare18 = PF.DisenchantDatabase.GetDisenchantDrops(99918)
+Assert(dropsRare18 ~= nil and #dropsRare18 == 3 and dropsRare18[2].itemId == 10939 and dropsRare18[2].prob == 0.75,
+    "Rare Weapon iLvl 16-20 rolls 75% Greater Magic Essence (2-3)")
+_G.Profitable_DB.itemCache[99918] = nil
+
 -- Test 3:1 Lesser -> Greater Essence conversion when Greater Essence is more valuable
 _G.PCF_DB.prices[10938] = { minBuyout = 500,  count = 30, lastUpdated = Mock.currentTime } -- Lesser Magic: 5s
 _G.PCF_DB.prices[10939] = { minBuyout = 3000, count = 30, lastUpdated = Mock.currentTime } -- Greater Magic: 30s (so 1 Lesser = 10s when combined 3->1!)
 _G.PCF_DB.prices[10940] = { minBuyout = 200,  count = 50, lastUpdated = Mock.currentTime } -- Strange Dust: 2s
 local deRobe = PF.DisenchantDatabase.EvaluateDisenchant(6238, nil, PF.OpportunityEngine.ResolveAHPrice, 0.05)
 Assert(deRobe ~= nil and deRobe.drops[2].unitPrice == 1000 and deRobe.drops[2].conversionNote ~= nil, "Auto-detect profitable 3->1 Lesser to Greater Magic Essence conversion")
+-- Restore Greater Magic Essence price for subsequent Iridescent Hammer DE opportunity tests
+_G.PCF_DB.prices[10939] = { minBuyout = 40000, count = 20, lastUpdated = Mock.currentTime }
 
 -- 4. Recipe Scanner Tests
 Mock.tradeSkillLine = "Blacksmithing"
@@ -3670,7 +3714,7 @@ do
     local origShowDETooltip = _G.Profitable_DB.settings.showDisenchantTooltip
 
     _G.PCF_DB.prices = {
-        [11082] = { minBuyout = 40000, count = 20, lastUpdated = Mock.currentTime }, -- Greater Astral Essence: 4g
+        [10939] = { minBuyout = 40000, count = 20, lastUpdated = Mock.currentTime }, -- Greater Magic Essence: 4g
         [11083] = { minBuyout = 5000,  count = 50, lastUpdated = Mock.currentTime }, -- Soul Dust: 50s
         [11084] = { minBuyout = 80000, count = 10, lastUpdated = Mock.currentTime }, -- Large Glimmering Shard: 8g
         [5541]  = { minBuyout = 20000, count = 5,  lastUpdated = Mock.currentTime }, -- Iridescent Hammer: 2g (less than DE net)
@@ -3691,7 +3735,7 @@ do
     Assert(tt.lines[2] == "AH  Price: 2g", "AH Price stays above DE Price")
     Assert(tt.lines[3]:find("^DE  Price: ") ~= nil and tt.lines[3]:find("%(DE%)") ~= nil,
         "DE Price line displays expected gross DE value with (DE) tag when DE is best")
-    Assert(tt.lines[4] == "  75% 1-2x |cff1eff00Greater Astral Essence|r, 20% 1-2x |cffffffffSoul Dust|r, 5% 1x |cff0070ddLarge Glimmering Shard|r",
+    Assert(tt.lines[4] == "  75% 1-2x |cff1eff00Greater Magic Essence|r, 20% 1-2x |cffffffffSoul Dust|r, 5% 1x |cff0070ddLarge Glimmering Shard|r",
         "Materials line lists quality-colored drops & likelihoods sorted by probability")
 
     local matsFS = _G.GameTooltipTextLeft4
@@ -3713,7 +3757,7 @@ do
     Assert(pAH:find("%(AH%)") ~= nil and mAH ~= nil, "Tag shows (AH) when selling on AH beats DE and Vendor")
 
     -- 36E. Best-action tag: Vendor wins when vendorSell > DE net and > AH net
-    _G.PCF_DB.prices[11082] = { minBuyout = 100, count = 20, lastUpdated = Mock.currentTime }
+    _G.PCF_DB.prices[10939] = { minBuyout = 100, count = 20, lastUpdated = Mock.currentTime }
     _G.PCF_DB.prices[11083] = { minBuyout = 100, count = 50, lastUpdated = Mock.currentTime }
     _G.PCF_DB.prices[11084] = { minBuyout = 100, count = 10, lastUpdated = Mock.currentTime }
     _G.PCF_DB.prices[5541]  = { minBuyout = 100, count = 5,  lastUpdated = Mock.currentTime } -- Vendor sell is 36s93c > 1s
@@ -3736,7 +3780,7 @@ do
     _G.PCF_DB.prices = {}
     local pMissing, mMissing = PF.Tooltip.BuildTooltipLines(5541, nil, false)
     Assert(pMissing == "DE  Price: ??", "Missing DE material prices displays 'DE  Price: ??' with no misleading tag")
-    Assert(mMissing == "  75% 1-2x |cff1eff00Greater Astral Essence|r, 20% 1-2x |cffffffffSoul Dust|r, 5% 1x |cff0070ddLarge Glimmering Shard|r",
+    Assert(mMissing == "  75% 1-2x |cff1eff00Greater Magic Essence|r, 20% 1-2x |cffffffffSoul Dust|r, 5% 1x |cff0070ddLarge Glimmering Shard|r",
         "Missing DE material prices still shows the full DE materials & likelihood line")
 
     -- 36H. Explicitly non-disenchantable wand (Dreambough Wand 249234)
@@ -3748,14 +3792,14 @@ do
     local pHerb, mHerb = PF.Tooltip.BuildTooltipLines(2447, nil, false)
     Assert(pHerb == nil and mHerb == nil, "Non-disenchantable trade good (Peacebloom) adds no DE tooltip lines")
 
-    -- 36J. Rare iLvl 51+ Nexus Crystal probability formatting (99.5% / 0.5%)
+    -- 36J. Rare iLvl 51-55 disenchants into 100% Small Brilliant Shard in WoW: Forever
     _G.Profitable_DB.itemCache = _G.Profitable_DB.itemCache or {}
     _G.Profitable_DB.itemCache[99951] = {
         name = "Test Rare Chest", quality = 3, itemLevel = 52, classID = 4, invType = "INVTYPE_CHEST", vendorSell = 1000,
     }
     local pRare, mRare = PF.Tooltip.BuildTooltipLines(99951, nil, false)
-    Assert(pRare == "DE  Price: ??" and mRare == "  99.5% 1x |cff0070ddSmall Brilliant Shard|r, 0.5% 1x |cffa335eeNexus Crystal|r",
-        "Rare iLvl 51-55 formats decimal drop rates (99.5% Small Brilliant Shard, 0.5% Nexus Crystal)")
+    Assert(pRare == "DE  Price: ??" and mRare == "  100% 1x |cff0070ddSmall Brilliant Shard|r",
+        "Rare iLvl 51-55 yields 100% Small Brilliant Shard in WoW: Forever")
     _G.Profitable_DB.itemCache[99951] = nil
 
     -- 36K. Independent Options toggle: assumeCanDisenchant=false still shows DE tooltips when showDisenchantTooltip=true
