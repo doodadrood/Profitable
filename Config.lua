@@ -97,6 +97,7 @@ local defaultConfig = {
     trainerRecipes = {},  -- [skillLine] = { [nameLower] = { name, minSkill, trainerCost, outputItemId } }
     vendorBuyPrices = {}, -- [itemId] = copperPrice (learned dynamically from vendors + static DB)
     vendorAlerts = {},    -- Recent limited-supply vendor arbitrage opportunities found at NPCs
+    nonVendorableItems = {}, -- [itemId] = true (items rejected by NPC vendors despite non-zero GetItemInfo sellPrice)
     itemCache = {},       -- [itemId] = { name, link, quality, itemLevel, classID, subClassID, invType, texture, vendorSell }
     orderBookCache = {},        -- [itemId] = { timestamp = 0, listings = { { unitPrice = 0, quantity = 0 }, ... } }
     lastTopPlays = {},          -- Cached top 5 profitable opportunities from most recent run

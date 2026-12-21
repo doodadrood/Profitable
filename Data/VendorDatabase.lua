@@ -4,6 +4,12 @@ _G.Profitable = PF
 
 PF.VendorDatabase = {}
 
+-- Items whose GetItemInfo sellPrice is > 0 in Classic/Forever DB2 data, but NPC vendors reject them
+-- with "The merchant doesn't want that item." (ERR_VENDOR_DOESNT_BUY).
+local NON_VENDORABLE_ITEMS = {
+    [5530] = true, -- Blinding Powder (GetItemInfo reports 1s 25c, but NPC vendors reject it)
+}
+
 -- Unit buy prices in copper from standard NPC trade/profession vendors (before faction discount;
 -- using base price is conservative and safe, while MERCHANT_SHOW updates exact discounted price).
 local STATIC_VENDOR_BUY_PRICES = {
@@ -378,11 +384,185 @@ function PF.VendorDatabase.GetItemMetadata(itemId, itemLink, skipServerRequest)
     return nil
 end
 
-function PF.VendorDatabase.RefreshLiveVendorSell(itemId, itemLink)
-    if not itemId and type(itemLink) == "string" then
+local function ResolveItemId(itemId, itemLink)
+    if (not itemId or itemId <= 0) and type(itemLink) == "string" then
         itemId = tonumber(itemLink:match("item:(%d+)"))
     end
     if not itemId or itemId <= 0 then
+        return nil
+    end
+    return itemId
+end
+
+function PF.VendorDatabase.IsNonVendorable(itemId, itemLink)
+    itemId = ResolveItemId(itemId, itemLink)
+    if not itemId then
+        return false
+    end
+    if NON_VENDORABLE_ITEMS[itemId] then
+        return true
+    end
+    if Profitable_DB and Profitable_DB.nonVendorableItems and Profitable_DB.nonVendorableItems[itemId] then
+        return true
+    end
+    return false
+end
+
+function PF.VendorDatabase.MarkNonVendorable(itemId, itemLink, itemName)
+    itemId = ResolveItemId(itemId, itemLink)
+    if not itemId then
+        return false
+    end
+    Profitable_DB = Profitable_DB or {}
+    Profitable_DB.nonVendorableItems = Profitable_DB.nonVendorableItems or {}
+    local resolvedName = itemName
+    if (not resolvedName or resolvedName == "") and type(itemLink) == "string" then
+        resolvedName = itemLink:match("%[(.-)%]")
+    end
+    if (not resolvedName or resolvedName == "") and Profitable_DB.itemCache and Profitable_DB.itemCache[itemId] then
+        resolvedName = Profitable_DB.itemCache[itemId].name
+    end
+    if (not resolvedName or resolvedName == "") and SEED_ITEM_METADATA[itemId] then
+        resolvedName = SEED_ITEM_METADATA[itemId].name
+    end
+    if not resolvedName or resolvedName == "" then
+        resolvedName = string.format("Item #%d", itemId)
+    end
+    Profitable_DB.nonVendorableItems[itemId] = {
+        name = resolvedName,
+        learnedAt = (time and time()) or 0,
+    }
+    return true
+end
+
+function PF.VendorDatabase.GetBuiltInNonVendorableCount()
+    local count = 0
+    for _ in pairs(NON_VENDORABLE_ITEMS) do
+        count = count + 1
+    end
+    return count
+end
+
+function PF.VendorDatabase.GetLearnedNonVendorableItems()
+    local items = {}
+    if not (Profitable_DB and Profitable_DB.nonVendorableItems) then
+        return items
+    end
+    for itemId, entry in pairs(Profitable_DB.nonVendorableItems) do
+        if type(itemId) == "number" and entry and not NON_VENDORABLE_ITEMS[itemId] then
+            local name = (type(entry) == "table" and entry.name) or nil
+            if (not name or name == "") and Profitable_DB.itemCache and Profitable_DB.itemCache[itemId] then
+                name = Profitable_DB.itemCache[itemId].name
+            end
+            if not name or name == "" then
+                name = string.format("Item #%d", itemId)
+            end
+            table.insert(items, {
+                itemId = itemId,
+                name = name,
+                learnedAt = (type(entry) == "table" and entry.learnedAt) or 0,
+            })
+        end
+    end
+    table.sort(items, function(a, b) return a.itemId < b.itemId end)
+    return items
+end
+
+function PF.VendorDatabase.ExportNonVendorableSeed()
+    local items = PF.VendorDatabase.GetLearnedNonVendorableItems()
+    if #items == 0 then
+        return nil, 0
+    end
+    local lines = {}
+    for _, item in ipairs(items) do
+        table.insert(lines, string.format("    [%d] = true, -- %s", item.itemId, item.name))
+    end
+    return table.concat(lines, "\n"), #items
+end
+
+local merchantOpen = false
+local lastSellAttempt = nil
+
+function PF.VendorDatabase.SetMerchantOpen(isOpen)
+    merchantOpen = isOpen == true
+    if not merchantOpen then
+        lastSellAttempt = nil
+    end
+end
+
+function PF.VendorDatabase.RecordSellAttempt(bag, slot, itemId, itemLink, itemName)
+    if not merchantOpen then
+        return false
+    end
+    if (not itemId or not itemLink) and bag ~= nil and slot ~= nil then
+        if _G.C_Container and type(_G.C_Container.GetContainerItemInfo) == "function" then
+            local ok, info = pcall(_G.C_Container.GetContainerItemInfo, bag, slot)
+            if ok and type(info) == "table" then
+                itemId = itemId or info.itemID
+                itemLink = itemLink or info.hyperlink
+            end
+        end
+        if not itemLink and _G.C_Container and type(_G.C_Container.GetContainerItemLink) == "function" then
+            local ok, link = pcall(_G.C_Container.GetContainerItemLink, bag, slot)
+            if ok and type(link) == "string" then
+                itemLink = link
+            end
+        elseif not itemLink and type(_G.GetContainerItemLink) == "function" then
+            local ok, link = pcall(_G.GetContainerItemLink, bag, slot)
+            if ok and type(link) == "string" then
+                itemLink = link
+            end
+        end
+    end
+    itemId = ResolveItemId(itemId, itemLink)
+    if not itemId then
+        return false
+    end
+    local resolvedName = itemName
+    if (not resolvedName or resolvedName == "") and type(itemLink) == "string" then
+        resolvedName = itemLink:match("%[(.-)%]")
+    end
+    lastSellAttempt = {
+        itemId = itemId,
+        itemLink = itemLink,
+        itemName = resolvedName,
+        at = (GetTime and GetTime()) or 0,
+    }
+    return true
+end
+
+function PF.VendorDatabase.HandleVendorError(errorMsg)
+    if not merchantOpen or not lastSellAttempt then
+        return false
+    end
+    local now = (GetTime and GetTime()) or 0
+    if (now - lastSellAttempt.at) > 3 then
+        lastSellAttempt = nil
+        return false
+    end
+    local errConst = _G.ERR_VENDOR_DOESNT_BUY
+    if errorMsg ~= errConst and errorMsg ~= "The merchant doesn't want that item." then
+        return false
+    end
+    local attempt = lastSellAttempt
+    lastSellAttempt = nil
+    PF.VendorDatabase.MarkNonVendorable(attempt.itemId, attempt.itemLink, attempt.itemName)
+    local entry = Profitable_DB and Profitable_DB.nonVendorableItems and Profitable_DB.nonVendorableItems[attempt.itemId]
+    local displayName = (type(entry) == "table" and entry.name) or attempt.itemName or string.format("Item #%d", attempt.itemId)
+    print(string.format(
+        "|cffffcc00[Profitable]|r Marked [%s] (#%d) as non-vendorable and excluded it from vendor flips.",
+        displayName,
+        attempt.itemId
+    ))
+    return true
+end
+
+function PF.VendorDatabase.RefreshLiveVendorSell(itemId, itemLink)
+    if PF.VendorDatabase.IsNonVendorable(itemId, itemLink) then
+        return nil
+    end
+    itemId = ResolveItemId(itemId, itemLink)
+    if not itemId then
         return nil
     end
 
@@ -401,6 +581,9 @@ function PF.VendorDatabase.RefreshLiveVendorSell(itemId, itemLink)
 end
 
 function PF.VendorDatabase.GetVendorSellPrice(itemId, itemLink)
+    if PF.VendorDatabase.IsNonVendorable(itemId, itemLink) then
+        return nil
+    end
     local meta = PF.VendorDatabase.GetItemMetadata(itemId, itemLink, true)
     if meta then
         if type(meta.vendorSell) == "number" and meta.vendorSell > 0 then
@@ -500,9 +683,31 @@ function PF.VendorDatabase.Init()
     if frame and frame.RegisterEvent then
         pcall(frame.RegisterEvent, frame, "MERCHANT_SHOW")
         pcall(frame.RegisterEvent, frame, "MERCHANT_UPDATE")
-        frame:SetScript("OnEvent", function()
-            PF.VendorDatabase.ScanOpenMerchant()
+        pcall(frame.RegisterEvent, frame, "MERCHANT_CLOSED")
+        pcall(frame.RegisterEvent, frame, "UI_ERROR_MESSAGE")
+        frame:SetScript("OnEvent", function(self, event, arg1, arg2)
+            if event == "MERCHANT_SHOW" then
+                PF.VendorDatabase.SetMerchantOpen(true)
+                PF.VendorDatabase.ScanOpenMerchant()
+            elseif event == "MERCHANT_UPDATE" then
+                PF.VendorDatabase.ScanOpenMerchant()
+            elseif event == "MERCHANT_CLOSED" then
+                PF.VendorDatabase.SetMerchantOpen(false)
+            elseif event == "UI_ERROR_MESSAGE" then
+                PF.VendorDatabase.HandleVendorError(arg2 or arg1)
+            end
         end)
+    end
+    if type(_G.hooksecurefunc) == "function" then
+        if _G.C_Container and type(_G.C_Container.UseContainerItem) == "function" then
+            pcall(_G.hooksecurefunc, _G.C_Container, "UseContainerItem", function(bag, slot)
+                PF.VendorDatabase.RecordSellAttempt(bag, slot)
+            end)
+        elseif type(_G.UseContainerItem) == "function" then
+            pcall(_G.hooksecurefunc, "UseContainerItem", function(bag, slot)
+                PF.VendorDatabase.RecordSellAttempt(bag, slot)
+            end)
+        end
     end
     PF.VendorDatabase.frame = frame
 end

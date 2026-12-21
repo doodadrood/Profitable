@@ -4193,4 +4193,95 @@ do
     PF.InvalidateAHStatusCache()
 end
 
+-- 39. Regression Test: Non-vendorable items (e.g. Blinding Powder 5530) are blocked from vendor flips
+do
+    local origGetItemInfo = _G.GetItemInfo
+    local origCItem = _G.C_Item
+    local origPrices = _G.PCF_DB.prices
+    local origLastScan = _G.PCF_DB.lastFullScan
+    local origPriceSource = _G.Profitable_DB.settings.priceSource
+    local origShowVendor = _G.Profitable_DB.settings.showVendorPlays
+    local origShowCraft = _G.Profitable_DB.settings.showCraftPlays
+    local origAssumeDE = _G.Profitable_DB.settings.assumeCanDisenchant
+    local origItemCache = _G.Profitable_DB.itemCache
+    local origOrderBook = _G.Profitable_DB.orderBookCache
+    local origNonVendorable = _G.Profitable_DB.nonVendorableItems
+
+    _G.Profitable_DB.orderBookCache = {}
+    _G.Profitable_DB.itemCache = _G.Profitable_DB.itemCache or {}
+    _G.Profitable_DB.nonVendorableItems = {}
+    _G.Profitable_DB.itemCache[5530] = {
+        name = "Blinding Powder", quality = 1, itemLevel = 34, classID = 7, subClassID = 0, invType = "", vendorSell = 125,
+    }
+    _G.Profitable_DB.itemCache[99201] = {
+        name = "Mock Unsellable Reagent", quality = 1, itemLevel = 20, classID = 7, subClassID = 0, invType = "", vendorSell = 500,
+    }
+    _G.GetItemInfo = function(target)
+        if target == 5530 then
+            return "Blinding Powder", "|cffffffff|Hitem:5530:0:0:0|h[Blinding Powder]|h|r", 1, 34, 34, "Trade Goods", "Other", 20, "", 134075, 125, 7, 0
+        elseif target == 99201 then
+            return "Mock Unsellable Reagent", "|cffffffff|Hitem:99201:0:0:0|h[Mock Unsellable Reagent]|h|r", 1, 20, 1, "Trade Goods", "Other", 20, "", 134400, 500, 7, 0
+        end
+        return origGetItemInfo and origGetItemInfo(target)
+    end
+    _G.C_Item = { GetItemInfo = _G.GetItemInfo }
+
+    Assert(PF.VendorDatabase.IsNonVendorable(5530) == true, "Blinding Powder (5530) is flagged non-vendorable")
+    Assert(PF.VendorDatabase.GetVendorSellPrice(5530) == nil, "GetVendorSellPrice returns nil for Blinding Powder (5530)")
+    Assert(PF.VendorDatabase.RefreshLiveVendorSell(5530) == nil, "RefreshLiveVendorSell returns nil for Blinding Powder (5530)")
+
+    _G.Profitable_DB.settings.priceSource = "PCF"
+    _G.Profitable_DB.settings.showVendorPlays = true
+    _G.Profitable_DB.settings.showCraftPlays = false
+    _G.Profitable_DB.settings.assumeCanDisenchant = false
+    _G.PCF_DB.lastFullScan = Mock.currentTime
+    _G.PCF_DB.prices = {
+        [5530] = { minBuyout = 60, count = 200, lastUpdated = Mock.currentTime },
+    }
+    PF.InvalidateAHStatusCache()
+
+    local topPlays39 = PF.OpportunityEngine.FindTopOpportunities()
+    Assert(#topPlays39 == 0, "Blinding Powder (5530) at 60c AH is not recommended as a vendor flip")
+
+    Assert(PF.VendorDatabase.GetVendorSellPrice(99201) == 500, "Arbitrary item returns live vendorSell before marking non-vendorable")
+    Assert(PF.VendorDatabase.MarkNonVendorable(99201) == true, "MarkNonVendorable returns true for valid itemId")
+    Assert(PF.VendorDatabase.IsNonVendorable(99201) == true, "MarkNonVendorable persists itemId in Profitable_DB.nonVendorableItems")
+    Assert(PF.VendorDatabase.GetVendorSellPrice(99201) == nil, "GetVendorSellPrice returns nil after MarkNonVendorable")
+    Assert(PF.VendorDatabase.RefreshLiveVendorSell(99201) == nil, "RefreshLiveVendorSell returns nil after MarkNonVendorable")
+
+    -- Auto-learning via MERCHANT_SHOW + sell attempt + UI_ERROR_MESSAGE
+    _G.Profitable_DB.itemCache[99202] = {
+        name = "Mock Server Rejected Item", quality = 1, itemLevel = 20, classID = 7, subClassID = 0, invType = "", vendorSell = 750,
+    }
+    PF.VendorDatabase.SetMerchantOpen(true)
+    Assert(PF.VendorDatabase.RecordSellAttempt(0, 1, 99202, nil, "Mock Server Rejected Item") == true,
+        "RecordSellAttempt records pending sale while merchant is open")
+    Assert(PF.VendorDatabase.HandleVendorError("The merchant doesn't want that item.") == true,
+        "HandleVendorError auto-marks rejected item as non-vendorable")
+    Assert(PF.VendorDatabase.IsNonVendorable(99202) == true, "Auto-learned item 99202 is flagged non-vendorable")
+    Assert(PF.VendorDatabase.GetVendorSellPrice(99202) == nil, "Auto-learned item 99202 returns nil from GetVendorSellPrice")
+    PF.VendorDatabase.SetMerchantOpen(false)
+
+    -- Seed export excludes built-in [5530] and formats newly learned items for copy-paste
+    _G.Profitable_DB.nonVendorableItems[5530] = { name = "Blinding Powder", learnedAt = 1 }
+    local exportedSeed, exportCount = PF.VendorDatabase.ExportNonVendorableSeed()
+    Assert(exportCount == 2, "ExportNonVendorableSeed exports only newly learned items (excludes built-in 5530)")
+    Assert(type(exportedSeed) == "string" and exportedSeed:find("%[99202%] = true, %-%- Mock Server Rejected Item") ~= nil,
+        "ExportNonVendorableSeed formats item 99202 with Lua comment")
+    Assert(exportedSeed:find("%[5530%]") == nil, "ExportNonVendorableSeed does not duplicate built-in [5530]")
+
+    _G.GetItemInfo = origGetItemInfo
+    _G.C_Item = origCItem
+    _G.PCF_DB.prices = origPrices
+    _G.PCF_DB.lastFullScan = origLastScan
+    _G.Profitable_DB.settings.priceSource = origPriceSource
+    _G.Profitable_DB.settings.showVendorPlays = origShowVendor
+    _G.Profitable_DB.settings.showCraftPlays = origShowCraft
+    _G.Profitable_DB.settings.assumeCanDisenchant = origAssumeDE
+    _G.Profitable_DB.itemCache = origItemCache
+    _G.Profitable_DB.orderBookCache = origOrderBook
+    _G.Profitable_DB.nonVendorableItems = origNonVendorable
+    PF.InvalidateAHStatusCache()
+end
+
 print("\nAll Profitable test assertions passed successfully!")

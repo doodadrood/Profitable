@@ -329,6 +329,17 @@ local function RegisterSlashCommands()
             else
                 print("  |cffaaaaaaNo priced reputation plays found in AH scan.|r")
             end
+        elseif cmd == "nonvendor" or cmd == "exportnonvendor" then
+            local seedText, count = PF.VendorDatabase.ExportNonVendorableSeed()
+            if seedText and count and count > 0 then
+                print(string.format("|cff00ff88[Profitable]|r %d newly learned non-vendorable item(s) (paste into NON_VENDORABLE_ITEMS):", count))
+                for line in seedText:gmatch("[^\r\n]+") do
+                    print(line)
+                end
+            else
+                local builtIn = (PF.VendorDatabase.GetBuiltInNonVendorableCount and PF.VendorDatabase.GetBuiltInNonVendorableCount()) or 0
+                print(string.format("|cff00ff88[Profitable]|r %d built-in non-vendorable item(s) blocked; no new items learned locally yet.", builtIn))
+            end
         elseif cmd == "debug" then
             if PF.RecipeScanner and PF.RecipeScanner.DebugDump then
                 PF.RecipeScanner.DebugDump()
@@ -350,6 +361,7 @@ local function RegisterSlashCommands()
             print("  /pf options         - Open Filter, Price Source, Budget & Snoozed Plays options")
             print("  /pf budget X        - Set max spending budget (e.g. '/pf budget 10g' or '/pf budget auto')")
             print("  /pf hidden          - View & restore snoozed/hidden plays (or '/pf unhide all')")
+            print("  /pf nonvendor       - Export locally learned non-vendorable items for sharing")
         end
     end
 
