@@ -171,28 +171,12 @@ if _G.PCF and type(_G.PCF.Scanner) == "table" then
 end
 
 -- Ensure PCF.Tooltip (both embedded and standalone) preserves PCF v1.0.24+ recipe & item
--- tooltip features while suppressing tooltip:Show() inside modern TooltipDataProcessor
+-- tooltip features while passing allowShow=false inside modern TooltipDataProcessor
 -- post-calls / RefreshVisibleTooltip and skipping RefreshVisibleTooltip during combat
--- (preventing GameTooltip / ContainerFrame taint).
+-- (never mutating Blizzard tooltip tables via rawset, avoiding EditMode/GameTooltip taint).
 if _G.PCF and type(_G.PCF.Tooltip) == "table" then
     local origOnTooltipSetItem = _G.PCF.Tooltip.OnTooltipSetItem
     if type(origOnTooltipSetItem) == "function" then
-        local function CallTooltipWithoutShow(tooltip, tooltipData)
-            if not tooltip then return end
-            local hadOwnShow = rawget(tooltip, "Show") ~= nil
-            local savedShow = rawget(tooltip, "Show")
-            rawset(tooltip, "Show", false)
-            local ok, err = pcall(origOnTooltipSetItem, tooltip, tooltipData)
-            if hadOwnShow then
-                rawset(tooltip, "Show", savedShow)
-            else
-                rawset(tooltip, "Show", nil)
-            end
-            if not ok and _G.geterrorhandler then
-                pcall(_G.geterrorhandler(), err)
-            end
-        end
-
         _G.PCF.Tooltip.OnTooltipSetItem = function(tooltip, tooltipData, allowShow)
             if not tooltip then return end
             local hasTooltipDataProcessor = (_G.TooltipDataProcessor
@@ -201,10 +185,7 @@ if _G.PCF and type(_G.PCF.Tooltip) == "table" then
                 and _G.Enum.TooltipDataType
                 and _G.Enum.TooltipDataType.Item) ~= nil
             local shouldShow = (allowShow == true) or (allowShow == nil and not hasTooltipDataProcessor)
-            if shouldShow then
-                return origOnTooltipSetItem(tooltip, tooltipData)
-            end
-            CallTooltipWithoutShow(tooltip, tooltipData)
+            return origOnTooltipSetItem(tooltip, tooltipData, shouldShow)
         end
 
         _G.PCF.Tooltip.RefreshVisibleTooltip = function()

@@ -1790,6 +1790,7 @@ do
     local origInCombat = _G.InCombatLockdown
     local origHookSecure = _G.hooksecurefunc
     local origCContainer = _G.C_Container
+    local origRawset = _G.rawset
 
     -- 24A. GameTooltip must NEVER receive custom fields (_pcfHooked / _pcfStackCount) or Show() calls inside TooltipDataProcessor
     local showCalls24 = 0
@@ -1841,9 +1842,20 @@ do
     Assert(type(bagItemHookCb) == "function" and type(postCallCb) == "function", "PCF.Tooltip.Init registers SetBagItem hook and TooltipDataProcessor post-call")
 
     -- Simulate hovering a 5-stack bag item (SetBagItem -> TooltipDataProcessor post-call)
+    -- Spy on rawset to ensure GameTooltip (including its "Show" key) is NEVER mutated.
+    local rawsetTooltipCalls = 0
+    _G.rawset = function(tbl, key, val)
+        if tbl == strictTooltip then
+            rawsetTooltipCalls = rawsetTooltipCalls + 1
+        end
+        return origRawset(tbl, key, val)
+    end
     bagItemHookCb(strictTooltip, 0, 1)
     Assert(strictTooltip._pcfStackCount == nil, "SetBagItem hook stores stack count in local weak table and NEVER writes _pcfStackCount onto GameTooltip")
-    postCallCb(strictTooltip, { id = 2589 })
+    local okPost, errPost = pcall(postCallCb, strictTooltip, { id = 2589 })
+    _G.rawset = origRawset
+    assert(okPost, errPost)
+    Assert(rawsetTooltipCalls == 0, "TooltipDataProcessor post-call NEVER calls rawset on GameTooltip (prevents EditMode/GameTooltip taint)")
     Assert(#addedLines24 == 1 and addedLines24[1]:find("^AH%s+Price:") ~= nil and addedLines24[1]:find("1|T") ~= nil, "TooltipDataProcessor post-call appends stack + unit AH Price line using local weak-table stack count")
     Assert(showCalls24 == 0, "TooltipDataProcessor post-call NEVER calls GameTooltip:Show() (prevents GameTooltip/ContainerFrame taint)")
 
@@ -1861,8 +1873,18 @@ do
     postCallCb(forbiddenTooltip, { id = 2589 })
     Assert(forbiddenAdded == 0, "TooltipDataProcessor post-call ignores forbidden tooltips")
 
-    -- Simulate RefreshVisibleTooltip -> must NEVER call GameTooltip:Show() and must skip during combat
-    _G.PCF.Tooltip.RefreshVisibleTooltip()
+    -- Simulate RefreshVisibleTooltip -> must NEVER call GameTooltip:Show() or rawset, and must skip during combat
+    rawsetTooltipCalls = 0
+    _G.rawset = function(tbl, key, val)
+        if tbl == strictTooltip then
+            rawsetTooltipCalls = rawsetTooltipCalls + 1
+        end
+        return origRawset(tbl, key, val)
+    end
+    local okRefresh, errRefresh = pcall(_G.PCF.Tooltip.RefreshVisibleTooltip)
+    _G.rawset = origRawset
+    assert(okRefresh, errRefresh)
+    Assert(rawsetTooltipCalls == 0, "PCF.Tooltip.RefreshVisibleTooltip NEVER calls rawset on GameTooltip")
     Assert(showCalls24 == 0, "PCF.Tooltip.RefreshVisibleTooltip never calls GameTooltip:Show()")
 
     -- 24B. Embedded PCF v1.0.24 Recipe Tooltip displays distinct Item Price and Recipe Price without calling Show()
