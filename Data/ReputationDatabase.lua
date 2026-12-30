@@ -34,16 +34,24 @@ PF.ReputationDatabase.FORGED_RECEIPT = {
     minStanding = "Friendly",
 }
 
+PF.ReputationDatabase.WRITS_ARE_ONE_TIME = true
+
 PF.ReputationDatabase.WRIT_TIER_REP = {
-    Journeyman = 75,
-    Expert     = 125,
-    Artisan    = 200,
+    Journeyman = 175,
+    Expert     = 225,
+    Artisan    = 300,
+}
+
+PF.ReputationDatabase.WRIT_TIER_GOLD = {
+    Journeyman = 10000, -- 1g
+    Expert     = 25000, -- 2g 50s
+    Artisan    = 60000, -- 6g
 }
 
 PF.ReputationDatabase.SEALED_WRITS = {
-    { itemId = 262888, name = "Sealed Journeyman's Writ", tier = "Journeyman", repReward = 75,  reqLevel = 10 },
-    { itemId = 262889, name = "Sealed Expert's Writ",     tier = "Expert",     repReward = 125, reqLevel = 20 },
-    { itemId = 262890, name = "Sealed Artisan's Writ",    tier = "Artisan",    repReward = 200, reqLevel = 35 },
+    { itemId = 262888, name = "Sealed Journeyman's Writ", tier = "Journeyman", repReward = 175, goldPayout = 10000, reqLevel = 10 },
+    { itemId = 262889, name = "Sealed Expert's Writ",     tier = "Expert",     repReward = 225, goldPayout = 25000, reqLevel = 20 },
+    { itemId = 262890, name = "Sealed Artisan's Writ",    tier = "Artisan",    repReward = 300, goldPayout = 60000, reqLevel = 35 },
 }
 
 -- ============================================================================
@@ -520,19 +528,22 @@ PF.ReputationDatabase.WAYLAID_CRATES = {
 }
 
 -- ============================================================================
--- Curated WoW: Forever Craftsman's Writs (Journeyman 75 / Expert 125 / Artisan 200 Rep)
+-- Curated WoW: Forever Craftsman's Writs (One-Time: 175 / 225 / 300 Rep)
+-- Gold payouts: Journeyman 1g / Expert 2g 50s / Artisan 6g
 -- Entries with verified writItemId resolve immediately from AH scan DBs.
 -- Entries without a static writItemId (or any other "Craftsman's Writ: <Item>"
 -- seen in live PCF / Auctionator scans) are dynamically discovered and bound.
 -- ============================================================================
 
 PF.ReputationDatabase.CRAFTSMAN_WRITS = {
-    -- -------------------- JOURNEYMAN WRITS (75 Reputation) --------------------
+    -- -------------------- JOURNEYMAN WRITS (175 Reputation, 1g) --------------------
     {
         writItemId = 264034,
         writName = "Craftsman's Writ: Shadow Goggles",
         tier = "Journeyman",
-        repReward = 75,
+        repReward = 175,
+        goldPayout = 10000,
+        oneTime = true,
         reqLevel = 10,
         targetItemId = 4373,
         targetItemName = "Shadow Goggles",
@@ -543,7 +554,9 @@ PF.ReputationDatabase.CRAFTSMAN_WRITS = {
         writItemId = 264048,
         writName = "Craftsman's Writ: Blue Overalls",
         tier = "Journeyman",
-        repReward = 75,
+        repReward = 175,
+        goldPayout = 10000,
+        oneTime = true,
         reqLevel = 10,
         targetItemId = 6263,
         targetItemName = "Blue Overalls",
@@ -554,7 +567,9 @@ PF.ReputationDatabase.CRAFTSMAN_WRITS = {
         writItemId = 264049,
         writName = "Craftsman's Writ: Azure Silk Hood",
         tier = "Journeyman",
-        repReward = 75,
+        repReward = 175,
+        goldPayout = 10000,
+        oneTime = true,
         reqLevel = 10,
         targetItemId = 7048,
         targetItemName = "Azure Silk Hood",
@@ -565,7 +580,9 @@ PF.ReputationDatabase.CRAFTSMAN_WRITS = {
         writItemId = nil,
         writName = "Craftsman's Writ: Dark Leather Tunic",
         tier = "Journeyman",
-        repReward = 75,
+        repReward = 175,
+        goldPayout = 10000,
+        oneTime = true,
         reqLevel = 10,
         targetItemId = 2317,
         targetItemName = "Dark Leather Tunic",
@@ -576,7 +593,9 @@ PF.ReputationDatabase.CRAFTSMAN_WRITS = {
         writItemId = nil,
         writName = "Craftsman's Writ: Heavy Quiver",
         tier = "Journeyman",
-        repReward = 75,
+        repReward = 175,
+        goldPayout = 10000,
+        oneTime = true,
         reqLevel = 10,
         targetItemId = 7371,
         targetItemName = "Heavy Quiver",
@@ -587,7 +606,9 @@ PF.ReputationDatabase.CRAFTSMAN_WRITS = {
         writItemId = nil,
         writName = "Craftsman's Writ: Big Bronze Knife",
         tier = "Journeyman",
-        repReward = 75,
+        repReward = 175,
+        goldPayout = 10000,
+        oneTime = true,
         reqLevel = 10,
         targetItemId = 3848,
         targetItemName = "Big Bronze Knife",
@@ -598,7 +619,9 @@ PF.ReputationDatabase.CRAFTSMAN_WRITS = {
         writItemId = nil,
         writName = "Craftsman's Writ: Big Bronze Bomb",
         tier = "Journeyman",
-        repReward = 75,
+        repReward = 175,
+        goldPayout = 10000,
+        oneTime = true,
         reqLevel = 10,
         targetItemId = 4380,
         targetItemName = "Big Bronze Bomb",
@@ -609,7 +632,9 @@ PF.ReputationDatabase.CRAFTSMAN_WRITS = {
         writItemId = nil,
         writName = "Craftsman's Writ: Elixir of Defense",
         tier = "Journeyman",
-        repReward = 75,
+        repReward = 175,
+        goldPayout = 10000,
+        oneTime = true,
         reqLevel = 10,
         targetItemId = 8951,
         targetItemName = "Elixir of Defense",
@@ -620,7 +645,9 @@ PF.ReputationDatabase.CRAFTSMAN_WRITS = {
         writItemId = nil,
         writName = "Craftsman's Writ: Free Action Potion",
         tier = "Journeyman",
-        repReward = 75,
+        repReward = 175,
+        goldPayout = 10000,
+        oneTime = true,
         reqLevel = 10,
         targetItemId = 5634,
         targetItemName = "Free Action Potion",
@@ -628,12 +655,14 @@ PF.ReputationDatabase.CRAFTSMAN_WRITS = {
         profession = "Alchemy",
     },
 
-    -- -------------------- EXPERT WRITS (125 Reputation) --------------------
+    -- -------------------- EXPERT WRITS (225 Reputation, 2g 50s) --------------------
     {
         writItemId = 264029,
         writName = "Craftsman's Writ: Ornate Spyglass",
         tier = "Expert",
-        repReward = 125,
+        repReward = 225,
+        goldPayout = 25000,
+        oneTime = true,
         reqLevel = 20,
         targetItemId = 5507,
         targetItemName = "Ornate Spyglass",
@@ -644,7 +673,9 @@ PF.ReputationDatabase.CRAFTSMAN_WRITS = {
         writItemId = 264076,
         writName = "Craftsman's Writ: Wicked Mithril Blade",
         tier = "Expert",
-        repReward = 125,
+        repReward = 225,
+        goldPayout = 25000,
+        oneTime = true,
         reqLevel = 20,
         targetItemId = 7943,
         targetItemName = "Wicked Mithril Blade",
@@ -655,7 +686,9 @@ PF.ReputationDatabase.CRAFTSMAN_WRITS = {
         writItemId = 264080,
         writName = "Craftsman's Writ: Mechanical Dragonling",
         tier = "Expert",
-        repReward = 125,
+        repReward = 225,
+        goldPayout = 25000,
+        oneTime = true,
         reqLevel = 20,
         targetItemId = 4396,
         targetItemName = "Mechanical Dragonling",
@@ -666,7 +699,9 @@ PF.ReputationDatabase.CRAFTSMAN_WRITS = {
         writItemId = nil,
         writName = "Craftsman's Writ: Advanced Target Dummy",
         tier = "Expert",
-        repReward = 125,
+        repReward = 225,
+        goldPayout = 25000,
+        oneTime = true,
         reqLevel = 20,
         targetItemId = 4392,
         targetItemName = "Advanced Target Dummy",
@@ -677,7 +712,9 @@ PF.ReputationDatabase.CRAFTSMAN_WRITS = {
         writItemId = nil,
         writName = "Craftsman's Writ: Mechanical Repair Kit",
         tier = "Expert",
-        repReward = 125,
+        repReward = 225,
+        goldPayout = 25000,
+        oneTime = true,
         reqLevel = 20,
         targetItemId = 11590,
         targetItemName = "Mechanical Repair Kit",
@@ -688,7 +725,9 @@ PF.ReputationDatabase.CRAFTSMAN_WRITS = {
         writItemId = nil,
         writName = "Craftsman's Writ: Golden Scale Gauntlets",
         tier = "Expert",
-        repReward = 125,
+        repReward = 225,
+        goldPayout = 25000,
+        oneTime = true,
         reqLevel = 20,
         targetItemId = 9366,
         targetItemName = "Golden Scale Gauntlets",
@@ -699,7 +738,9 @@ PF.ReputationDatabase.CRAFTSMAN_WRITS = {
         writItemId = nil,
         writName = "Craftsman's Writ: Barbaric Gloves",
         tier = "Expert",
-        repReward = 125,
+        repReward = 225,
+        goldPayout = 25000,
+        oneTime = true,
         reqLevel = 20,
         targetItemId = 4254,
         targetItemName = "Barbaric Gloves",
@@ -710,7 +751,9 @@ PF.ReputationDatabase.CRAFTSMAN_WRITS = {
         writItemId = nil,
         writName = "Craftsman's Writ: Wild Leather Shoulders",
         tier = "Expert",
-        repReward = 125,
+        repReward = 225,
+        goldPayout = 25000,
+        oneTime = true,
         reqLevel = 20,
         targetItemId = 8210,
         targetItemName = "Wild Leather Shoulders",
@@ -721,7 +764,9 @@ PF.ReputationDatabase.CRAFTSMAN_WRITS = {
         writItemId = nil,
         writName = "Craftsman's Writ: Big Voodoo Mask",
         tier = "Expert",
-        repReward = 125,
+        repReward = 225,
+        goldPayout = 25000,
+        oneTime = true,
         reqLevel = 20,
         targetItemId = 8201,
         targetItemName = "Big Voodoo Mask",
@@ -732,7 +777,9 @@ PF.ReputationDatabase.CRAFTSMAN_WRITS = {
         writItemId = nil,
         writName = "Craftsman's Writ: Big Voodoo Robe",
         tier = "Expert",
-        repReward = 125,
+        repReward = 225,
+        goldPayout = 25000,
+        oneTime = true,
         reqLevel = 20,
         targetItemId = 8200,
         targetItemName = "Big Voodoo Robe",
@@ -743,7 +790,9 @@ PF.ReputationDatabase.CRAFTSMAN_WRITS = {
         writItemId = nil,
         writName = "Craftsman's Writ: Enchanted Mageweave Pouch",
         tier = "Expert",
-        repReward = 125,
+        repReward = 225,
+        goldPayout = 25000,
+        oneTime = true,
         reqLevel = 20,
         targetItemId = 22246,
         targetItemName = "Enchanted Mageweave Pouch",
@@ -754,7 +803,9 @@ PF.ReputationDatabase.CRAFTSMAN_WRITS = {
         writItemId = nil,
         writName = "Craftsman's Writ: Elixir of Agility",
         tier = "Expert",
-        repReward = 125,
+        repReward = 225,
+        goldPayout = 25000,
+        oneTime = true,
         reqLevel = 20,
         targetItemId = 8949,
         targetItemName = "Elixir of Agility",
@@ -762,12 +813,14 @@ PF.ReputationDatabase.CRAFTSMAN_WRITS = {
         profession = "Alchemy",
     },
 
-    -- -------------------- ARTISAN WRITS (200 Reputation) --------------------
+    -- -------------------- ARTISAN WRITS (300 Reputation, 6g) --------------------
     {
         writItemId = 264139,
         writName = "Craftsman's Writ: Field Repair Bot 74A",
         tier = "Artisan",
-        repReward = 200,
+        repReward = 300,
+        goldPayout = 60000,
+        oneTime = true,
         reqLevel = 35,
         targetItemId = 18232,
         targetItemName = "Field Repair Bot 74A",
@@ -778,7 +831,9 @@ PF.ReputationDatabase.CRAFTSMAN_WRITS = {
         writItemId = nil,
         writName = "Craftsman's Writ: Runecloth Boots",
         tier = "Artisan",
-        repReward = 200,
+        repReward = 300,
+        goldPayout = 60000,
+        oneTime = true,
         reqLevel = 35,
         targetItemId = 13864,
         targetItemName = "Runecloth Boots",
@@ -789,7 +844,9 @@ PF.ReputationDatabase.CRAFTSMAN_WRITS = {
         writItemId = nil,
         writName = "Craftsman's Writ: Rugged Armor Kit",
         tier = "Artisan",
-        repReward = 200,
+        repReward = 300,
+        goldPayout = 60000,
+        oneTime = true,
         reqLevel = 35,
         targetItemId = 15564,
         targetItemName = "Rugged Armor Kit",
@@ -800,7 +857,9 @@ PF.ReputationDatabase.CRAFTSMAN_WRITS = {
         writItemId = nil,
         writName = "Craftsman's Writ: Dark Iron Bomb",
         tier = "Artisan",
-        repReward = 200,
+        repReward = 300,
+        goldPayout = 60000,
+        oneTime = true,
         reqLevel = 35,
         targetItemId = 16005,
         targetItemName = "Dark Iron Bomb",
@@ -811,7 +870,9 @@ PF.ReputationDatabase.CRAFTSMAN_WRITS = {
         writItemId = nil,
         writName = "Craftsman's Writ: Arcanite Skeleton Key",
         tier = "Artisan",
-        repReward = 200,
+        repReward = 300,
+        goldPayout = 60000,
+        oneTime = true,
         reqLevel = 35,
         targetItemId = 15872,
         targetItemName = "Arcanite Skeleton Key",
@@ -828,12 +889,37 @@ local crateById = {}
 local writById = {}
 local writByTargetNameLower = {}
 local writByWritNameLower = {}
+local sealedWritById = {}
+local supplyUsesByItemId = {}
+
+local function EnsureSupplyUsesBucket(itemId)
+    local bucket = supplyUsesByItemId[itemId]
+    if not bucket then
+        bucket = { crates = {}, writs = {} }
+        supplyUsesByItemId[itemId] = bucket
+    end
+    return bucket
+end
 
 local function RebuildIndices()
     crateById = {}
+    supplyUsesByItemId = {}
     for _, crate in ipairs(PF.ReputationDatabase.WAYLAID_CRATES) do
         if crate.itemId then
             crateById[crate.itemId] = crate
+        end
+        for _, fill in ipairs(crate.fillOptions or {}) do
+            if fill.itemId then
+                local bucket = EnsureSupplyUsesBucket(fill.itemId)
+                table.insert(bucket.crates, {
+                    crate = crate,
+                    crateItemId = crate.itemId,
+                    crateName = crate.name,
+                    quantity = fill.quantity or 1,
+                    favorReward = crate.favorReward,
+                    tier = crate.tier,
+                })
+            end
         end
     end
 
@@ -850,10 +936,38 @@ local function RebuildIndices()
         if type(writ.writName) == "string" and writ.writName ~= "" then
             writByWritNameLower[writ.writName:lower()] = writ
         end
+        if writ.targetItemId then
+            local bucket = EnsureSupplyUsesBucket(writ.targetItemId)
+            table.insert(bucket.writs, {
+                writ = writ,
+                writItemId = writ.writItemId,
+                writName = writ.writName,
+                quantity = writ.quantity or 1,
+                repReward = writ.repReward,
+                tier = writ.tier,
+            })
+        end
+    end
+
+    sealedWritById = {}
+    for _, sw in ipairs(PF.ReputationDatabase.SEALED_WRITS or {}) do
+        if sw.itemId then
+            sealedWritById[sw.itemId] = sw
+        end
     end
 end
 
 RebuildIndices()
+
+PF.ReputationDatabase.RebuildIndices = RebuildIndices
+
+function PF.ReputationDatabase.GetSealedWritById(itemId)
+    return itemId and sealedWritById[itemId] or nil
+end
+
+function PF.ReputationDatabase.GetSupplyUsesForItem(itemId)
+    return itemId and supplyUsesByItemId[itemId] or nil
+end
 
 function PF.ReputationDatabase.GetPlayerFactionInfo(factionOverride)
     local faction = factionOverride

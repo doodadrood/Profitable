@@ -16,7 +16,14 @@
    - Double-checks the live Auction House for the top candidates' materials and outputs.
    - Walks the actual listing tiers (`1x @ 5s`, `10x @ 12s`, etc.) unit-by-unit within your character's current gold (`GetMoney()`), stopping automatically when the next price tier is no longer profitable or your gold budget is reached.
 
-3. **Auction House Side Window & Persistent Execution Tracker**:
+3. **Craftsman's Writs, Waylaid Crates & Fill-Cost Tooltips**:
+   - **Waylaid Crate Tooltips**: Shows the cheapest fill option, total & net cost (after silver payout), `(AH)` / `(Vendor)` / `(Ready in Bags!)` tag, effective Merchant's Favor, cost/Favor, and Forged Delivery Receipt cost/Rep. Hold **Shift** to see all fill options with live bag counts (`Have: X/Y`).
+   - **Craftsman's Writ & Sealed Writ Tooltips**: Shows cheapest fill cost (Craft vs AH), effective Reputation, cost/Rep, and a **`FILL`** / **`BUY`** / **`OK`** / **`SKIP`** verdict against your current best Crate/Receipt or Writ benchmark.
+   - **Material Reverse-Lookup Tooltips**: Subtle 1-line hint on trade goods and crafted items used in Waylaid Crates or Craftsman's Writs (prioritizing cheapest fills; hold **Shift** for full uses), coexisting cleanly with Disenchant tooltips.
+   - **Legacy Tree Perk Modifiers**: Configure *Diplomat* (Reputation %) and *Performance Bonus* (expected Merchant's Favor %) in Options so Writ-vs-Receipt crossover math matches your character.
+   - **Ready-to-Fill Bag Tracking**: Highlights `[Ready]` tags on the Reputation / Currency tab and in Detail View when you already hold enough materials in your bags.
+
+4. **Auction House Side Window & Persistent Execution Tracker**:
    - Docks a **Top 5 AH Plays** window to the right side of the Auction House.
    - Clicking any play (1–5) opens the **Opportunity Breakdown & Shopping List** window, which stays open outside the AH so you can track live bag/mailbox quantities (`Have: X / Y`) as you collect mail and click **Open Recipe** to craft.
    - Includes 1-click **Search AH** buttons and clickable `[Item Links]` (Shift+Click to fill the AH search bar).

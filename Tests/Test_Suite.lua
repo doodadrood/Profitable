@@ -1835,6 +1835,10 @@ do
     _G.PCF_DB.prices[2589] = { minBuyout = 25, minBid = 25, count = 200, lastUpdated = math.floor(Mock.currentTime), source = "Scan" }
     _G.PCF_DB.settings.showTooltip = true
     _G.PCF.Tooltip._processorHooked = nil
+    local origShowSupplyMat24 = _G.Profitable_DB and _G.Profitable_DB.settings and _G.Profitable_DB.settings.showSupplyMatTooltip
+    if _G.Profitable_DB and _G.Profitable_DB.settings then
+        _G.Profitable_DB.settings.showSupplyMatTooltip = false
+    end
 
     _G.PCF.Tooltip.Init()
     Assert(strictTooltip._pcfHooked == nil, "PCF.Tooltip.Init NEVER writes _pcfHooked onto GameTooltip")
@@ -1872,6 +1876,9 @@ do
     }
     postCallCb(forbiddenTooltip, { id = 2589 })
     Assert(forbiddenAdded == 0, "TooltipDataProcessor post-call ignores forbidden tooltips")
+    if _G.Profitable_DB and _G.Profitable_DB.settings then
+        _G.Profitable_DB.settings.showSupplyMatTooltip = origShowSupplyMat24
+    end
 
     -- Simulate RefreshVisibleTooltip -> must NEVER call GameTooltip:Show() or rawset, and must skip during combat
     rawsetTooltipCalls = 0

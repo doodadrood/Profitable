@@ -50,6 +50,8 @@ local defaultConfig = {
         enableVendorArbitrageAlerts = true,      -- Alert when an NPC vendor has limited-stock items profitable on AH
         assumeCanDisenchant = true,              -- Include Disenchant plays (Buy & DE and Craft & DE)
         showDisenchantTooltip = true,            -- Show average DE price & material breakdown on item tooltips
+        showWritCrateTooltip = true,             -- Show fill cost, efficiency, and BUY/FILL/SKIP verdict on Waylaid Crates & Writs
+        showSupplyMatTooltip = true,             -- Show subtle reverse-lookup line on materials used in Crates/Writs
         showCraftPlays = true,                   -- Include Crafting plays (Craft & AH and Craft & Vendor)
         showVendorPlays = true,                  -- Include direct AH -> NPC Vendor arbitrage plays
         profitSkillUpsOnly = false,              -- Optional Profit-tab filter: only crafting plays that also grant skill-ups
@@ -89,6 +91,8 @@ local defaultConfig = {
         repReputationGoal = 500,                 -- Default reputation goal amount
         repTargetStanding = "REVERED",           -- Default rep planner goal standing
         repCurrencyGoal = 50,                    -- Default currency planner goal (e.g. +50 Merchant's Favor)
+        legacyDiplomatPercent = 0,               -- Legacy Tree Diplomat reputation bonus % (e.g. 0 to 25)
+        legacyPerformanceBonusPercent = 0,       -- Legacy Tree Performance Bonus expected extra Merchant's Favor %
     },
     charRecipes = {},     -- [charKey] = { [recipeKey] = recipeTable }
     charMeta = {},        -- [charKey] = { name, realm, faction, lastSeen }
@@ -108,6 +112,7 @@ local defaultConfig = {
     activePlay = nil,           -- Currently tracked play in DetailWindow (profit, leveling, roadmap, or rep/currency)
     purchasedInMail = {},       -- [charKey] = { [itemId] = { count = 0, updatedAt = 0, lastBagCount = 0 } }
     snoozedPlays = {},          -- [snoozeKey] = { key, tab, itemId, recipeId, itemName, itemLink, actionType, actionLabel, snoozedAt, expiresAt, reason }
+    completedWrits = {},        -- [charKey] = { [key] = { writItemId, writName, targetItemName, completedAt } }
 }
 
 local function ApplyDefaults(target, defaults)
@@ -694,8 +699,177 @@ end
 
 local ahStatusCache = nil
 
+function PF.GetLegacyDiplomatPercent()
+    local val = Profitable_DB and Profitable_DB.settings and tonumber(Profitable_DB.settings.legacyDiplomatPercent) or 0
+    if val ~= val or val < 0 or val >= math.huge then
+        return 0
+    end
+    return val
+end
+
+function PF.GetLegacyPerformanceBonusPercent()
+    local val = Profitable_DB and Profitable_DB.settings and tonumber(Profitable_DB.settings.legacyPerformanceBonusPercent) or 0
+    if val ~= val or val < 0 or val >= math.huge then
+        return 0
+    end
+    return val
+end
+
+function PF.GetLegacyMultipliers(options)
+    local diplomatPct
+    if type(options) == "table" and options.legacyDiplomatPercent ~= nil then
+        diplomatPct = tonumber(options.legacyDiplomatPercent) or 0
+    else
+        diplomatPct = PF.GetLegacyDiplomatPercent()
+    end
+    if diplomatPct ~= diplomatPct or diplomatPct < 0 or diplomatPct >= math.huge then
+        diplomatPct = 0
+    end
+
+    local perfPct
+    if type(options) == "table" and options.legacyPerformanceBonusPercent ~= nil then
+        perfPct = tonumber(options.legacyPerformanceBonusPercent) or 0
+    else
+        perfPct = PF.GetLegacyPerformanceBonusPercent()
+    end
+    if perfPct ~= perfPct or perfPct < 0 or perfPct >= math.huge then
+        perfPct = 0
+    end
+
+    return (1 + diplomatPct / 100), (1 + perfPct / 100), diplomatPct, perfPct
+end
+
+function PF.GetWritCompletionKeys(writOrIdOrName)
+    local idKey, nameKey = nil, nil
+    local writItemId, writName, targetItemName = nil, nil, nil
+    local db = PF.ReputationDatabase
+
+    if type(writOrIdOrName) == "table" then
+        writItemId = tonumber(writOrIdOrName.writItemId or writOrIdOrName.itemId)
+        writName = writOrIdOrName.writName or writOrIdOrName.name
+        targetItemName = writOrIdOrName.targetItemName
+    elseif type(writOrIdOrName) == "number" and writOrIdOrName > 0 then
+        writItemId = math.floor(writOrIdOrName)
+        if db and db.GetCraftsmanWritById then
+            local found = db.GetCraftsmanWritById(writItemId)
+            if found then
+                writName = found.writName
+                targetItemName = found.targetItemName
+            end
+        end
+    elseif type(writOrIdOrName) == "string" and writOrIdOrName ~= "" then
+        local cleaned = writOrIdOrName:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", ""):match("^%s*(.-)%s*$") or ""
+        if cleaned ~= "" then
+            local asNum = tonumber(cleaned)
+            if asNum and asNum > 0 then
+                return PF.GetWritCompletionKeys(math.floor(asNum))
+            end
+            writName = cleaned
+            if not writName:lower():find("^craftsman's writ:%s*") and db and db.GetCraftsmanWritByTargetName then
+                local foundByTarget = db.GetCraftsmanWritByTargetName(writName)
+                if foundByTarget then
+                    writItemId = foundByTarget.writItemId
+                    writName = foundByTarget.writName
+                    targetItemName = foundByTarget.targetItemName
+                else
+                    writName = "Craftsman's Writ: " .. writName
+                end
+            elseif db and db.GetCraftsmanWritByWritName then
+                local foundByName = db.GetCraftsmanWritByWritName(writName)
+                if foundByName then
+                    writItemId = foundByName.writItemId
+                    targetItemName = foundByName.targetItemName
+                end
+            end
+        end
+    end
+
+    if writItemId and writItemId > 0 then
+        idKey = "WRIT:" .. tostring(math.floor(writItemId))
+    end
+    if type(writName) == "string" and writName ~= "" then
+        nameKey = "WRIT_NAME:" .. writName:lower()
+        if not targetItemName then
+            targetItemName = writName:match("^Craftsman's Writ:%s*(.+)$")
+        end
+    end
+
+    return {
+        idKey = idKey,
+        nameKey = nameKey,
+        writItemId = writItemId,
+        writName = writName,
+        targetItemName = targetItemName,
+    }
+end
+
+function PF.IsWritCompleted(writOrIdOrName, charKeyOverride)
+    if writOrIdOrName == nil then return false end
+
+    if type(writOrIdOrName) == "table" and writOrIdOrName.questId and _G.C_QuestLog and _G.C_QuestLog.IsQuestFlaggedCompleted then
+        local ok, flagged = pcall(_G.C_QuestLog.IsQuestFlaggedCompleted, writOrIdOrName.questId)
+        if ok and not (PF.IsSecret and PF.IsSecret(flagged)) and flagged == true then
+            return true
+        end
+    end
+
+    if not Profitable_DB or type(Profitable_DB.completedWrits) ~= "table" then
+        return false
+    end
+    local charKey = charKeyOverride or PF.GetCharacterKey()
+    local bucket = charKey and Profitable_DB.completedWrits[charKey]
+    if type(bucket) ~= "table" then
+        return false
+    end
+
+    local keys = PF.GetWritCompletionKeys(writOrIdOrName)
+    if keys.idKey and bucket[keys.idKey] then
+        return true
+    end
+    if keys.nameKey and bucket[keys.nameKey] then
+        return true
+    end
+    return false
+end
+
+function PF.MarkWritCompleted(writOrIdOrName, completed, charKeyOverride)
+    if writOrIdOrName == nil then return false end
+    Profitable_DB = Profitable_DB or {}
+    Profitable_DB.completedWrits = Profitable_DB.completedWrits or {}
+    local charKey = charKeyOverride or PF.GetCharacterKey()
+    Profitable_DB.completedWrits[charKey] = Profitable_DB.completedWrits[charKey] or {}
+    local bucket = Profitable_DB.completedWrits[charKey]
+
+    local keys = PF.GetWritCompletionKeys(writOrIdOrName)
+    if not keys.idKey and not keys.nameKey then
+        return false
+    end
+
+    if completed == false then
+        if keys.idKey then bucket[keys.idKey] = nil end
+        if keys.nameKey then bucket[keys.nameKey] = nil end
+    else
+        local record = {
+            writItemId = keys.writItemId,
+            writName = keys.writName,
+            targetItemName = keys.targetItemName,
+            completedAt = (_G.time and _G.time()) or 0,
+        }
+        if keys.idKey then bucket[keys.idKey] = record end
+        if keys.nameKey then bucket[keys.nameKey] = record end
+    end
+
+    if PF.ReputationEngine and PF.ReputationEngine.InvalidateTooltipCache then
+        PF.ReputationEngine.InvalidateTooltipCache()
+    end
+    return true, keys
+end
+
 function PF.InvalidateAHStatusCache()
     ahStatusCache = nil
+    if PF.ReputationEngine and PF.ReputationEngine.InvalidateTooltipCache then
+        PF.ReputationEngine.InvalidateTooltipCache()
+    end
 end
 
 -- Evaluates whether Auction House price data is available and fresh.
@@ -883,6 +1057,9 @@ end
 
 function PF.LoadConfig(customDB)
     PF.InvalidateAHStatusCache()
+    if PF.ReputationEngine and PF.ReputationEngine.InvalidateTooltipCache then
+        PF.ReputationEngine.InvalidateTooltipCache()
+    end
     if PF.RecipeScanner and PF.RecipeScanner.InvalidateCache then
         PF.RecipeScanner.InvalidateCache()
     end

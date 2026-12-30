@@ -533,8 +533,10 @@ return function(Assert, Mock)
     sf.repGoalAmountInput:SetText("600")
     sf.repPlanGoalBtn:Click()
     local repGoalTitle = PF.DetailWindow.frame.titleText:GetText() or ""
-    Assert(repGoalTitle:find("+600", 1, true) ~= nil and repGoalTitle:find("3x", 1, true) ~= nil,
-        "Typing '600' in Reputation mode and clicking Plan Goal builds 3x Field Repair Bot writ plan (+600 Rep)")
+    Assert(repGoalTitle:find("+600", 1, true) ~= nil and repGoalTitle:find("1 Writ", 1, true) ~= nil and repGoalTitle:find("5 Crates", 1, true) ~= nil,
+        "Typing '600' in Reputation mode builds one-time-aware plan (1x Writ + 5x Crates/Receipts, never repeating a writ)")
+    Assert(not PF.DetailWindow.frame.qtyBar:IsShown(),
+        "Quantity Adjuster bar is hidden for multi-step Reputation Goal Plans")
 
     -- =========================================================================
     -- 6. Leveling Progress Bar Visual Indicator
@@ -584,15 +586,12 @@ return function(Assert, Mock)
     Assert(topCrates[1].totalCost == 60000,
         "Adjusting Waylaid Crate quantity to 4 rescales total cost to 6g")
 
-    -- 7C. Craftable Craftsman's Writ Quantity Adjustment (1x -> 3x)
+    -- 7C. One-time Craftsman's Writ hides Quantity Adjuster bar and refuses multi-turn-in scaling
     PF.DetailWindow.ShowPlay(evalCraftWrit)
-    PF.DetailWindow.SetCustomQuantity(3)
-    Assert(evalCraftWrit.turnInsNeeded == 3 and evalCraftWrit.repReward == 225,
-        "Adjusting Craftsman's Writ quantity to 3 scales rep reward to +225 Rep")
-    Assert(evalCraftWrit.shoppingList[1].totalQuantity == 3 and evalCraftWrit.shoppingList[2].totalQuantity == 6,
-        "Adjusting craftable writ quantity to 3 scales shopping list to 3x Writ + 6x Copper Bar")
-    Assert(dw.craftFinalBtn:GetText() == "Craft 3x",
-        "Adjusting craftable writ quantity to 3 updates footer Craft button to 'Craft 3x'")
+    Assert(not dw.qtyBar:IsShown(), "Quantity Adjuster bar stays hidden for one-time Craftsman's Writs")
+    PF.ReputationEngine.RescalePlayQuantity(evalCraftWrit, 3)
+    Assert((evalCraftWrit.turnInsNeeded or 1) == 1 and evalCraftWrit.repReward == 75,
+        "RescalePlayQuantity refuses to scale one-time Craftsman's Writ past 1 turn-in")
 
     -- 7D. Standard Profitable play hides Quantity Adjuster bar cleanly
     PF.DetailWindow.ShowOpportunity(mockVendorOpp)
@@ -604,6 +603,265 @@ return function(Assert, Mock)
     local rmTitle = PF.DetailWindow.frame.titleText:GetText() or ""
     Assert(rmTitle:find("Roadmap", 1, true) ~= nil,
         "DetailWindow renders Milestone Roadmap cleanly")
+
+    -- =========================================================================
+    -- 8. Writ & Waylaid Crate Tooltips, Reverse-Lookup, Legacy Perks & Ready Tracking
+    -- =========================================================================
+    -- 8A. Sealed Writ, Tier Rep/Gold & Reverse-Lookup Index
+    local swJourneyman = PF.ReputationDatabase.GetSealedWritById(262888)
+    local swExpert = PF.ReputationDatabase.GetSealedWritById(262889)
+    local swArtisan = PF.ReputationDatabase.GetSealedWritById(262890)
+    Assert(swJourneyman and swJourneyman.repReward == 175 and swExpert and swExpert.repReward == 225 and swArtisan and swArtisan.repReward == 300,
+        "GetSealedWritById returns updated Journeyman (175), Expert (225), and Artisan (300) Sealed Writs")
+    Assert(PF.ReputationDatabase.WRIT_TIER_GOLD.Journeyman == 10000
+        and PF.ReputationDatabase.WRIT_TIER_GOLD.Expert == 25000
+        and PF.ReputationDatabase.WRIT_TIER_GOLD.Artisan == 60000,
+        "WRIT_TIER_GOLD stores updated 1g / 2g50s / 6g payouts")
+    Assert(PF.ReputationDatabase.WRITS_ARE_ONE_TIME == true,
+        "WRITS_ARE_ONE_TIME flag is enabled")
+
+    local copperUses = PF.ReputationDatabase.GetSupplyUsesForItem(2770) -- Copper Ore
+    Assert(copperUses and #copperUses.crates >= 1,
+        "Reverse-lookup index maps Copper Ore (2770) to Waylaid Crate: Apprentice Ore")
+    local shadowGogglesUses = PF.ReputationDatabase.GetSupplyUsesForItem(4373) -- Shadow Goggles
+    Assert(shadowGogglesUses and #shadowGogglesUses.writs >= 1,
+        "Reverse-lookup index maps Shadow Goggles (4373) to Craftsman's Writ: Shadow Goggles")
+
+    -- 8B. Legacy Tree Perk Modifiers (0% identity, non-zero scaling & Writ-vs-Receipt crossover)
+    local savedPrices = _G.PCF_DB.prices
+    _G.PCF_DB.prices = {
+        -- Apprentice Ore Crate (248683, base 5 Favor, silverPayout 500c):
+        [248683] = { minBuyout = 500, lastUpdated = Mock.currentTime },  -- 5s crate
+        [2770]   = { minBuyout = 100, lastUpdated = Mock.currentTime },  -- 20x Copper Ore = 20s -> Total 25s (5s/Favor)
+        [2771]   = { minBuyout = 400, lastUpdated = Mock.currentTime },  -- 20x Tin Ore = 80s
+        -- Shadow Goggles Writ (264034, base 175 Rep):
+        [264034] = { minBuyout = 5000, lastUpdated = Mock.currentTime },  -- 50s writ
+        [4373]   = { minBuyout = 23000, lastUpdated = Mock.currentTime }, -- 2g30s item -> Total 2g80s (160c/Rep)
+    }
+    Profitable_DB.settings.legacyDiplomatPercent = 0
+    Profitable_DB.settings.legacyPerformanceBonusPercent = 0
+    PF.ReputationEngine.InvalidateTooltipCache()
+
+    local crateBase = PF.ReputationEngine.EvaluateWaylaidCrate(PF.ReputationDatabase.GetWaylaidCrateById(248683), { forceRefresh = true })
+    Assert(crateBase ~= nil and crateBase.favorReward == 5 and crateBase.baseFavorReward == 5,
+        "With 0% Legacy perks, Waylaid Crate base and effective Favor are identical (5)")
+    AssertNear(crateBase.costPerFavor, 500, 1e-4, "With 0% perks, Apprentice Ore costPerFavor is 500c/Favor")
+    -- Receipt conversion: 500c/Favor * 15 / 50 = 150c/Rep (beats Writ's 160c/Rep!)
+    AssertNear(crateBase.receiptCostPerRep, 150, 1e-4, "With 0% perks, Receipt costPerRep is 150c/Rep")
+
+    local writBase = PF.ReputationEngine.EvaluateCraftsmanWrit(PF.ReputationDatabase.GetCraftsmanWritById(264034), { forceRefresh = true })
+    Assert(writBase ~= nil and writBase.repReward == 175 and writBase.baseRepReward == 175,
+        "With 0% Legacy perks, Craftsman's Writ base and effective Rep are identical (175)")
+    AssertNear(writBase.costPerRep, 160, 1e-4, "With 0% perks, Shadow Goggles Writ costPerRep is 160c/Rep")
+    Assert(writBase.isOneTime == true and writBase.goldPayout == 10000,
+        "Evaluated Journeyman Writ marks isOneTime=true and 1g goldPayout")
+
+    -- Apply Diplomat +20% Rep & Performance Bonus +25% Favor
+    Profitable_DB.settings.legacyDiplomatPercent = 20
+    Profitable_DB.settings.legacyPerformanceBonusPercent = 25
+    PF.ReputationEngine.InvalidateTooltipCache()
+
+    local crateBoost = PF.ReputationEngine.EvaluateWaylaidCrate(PF.ReputationDatabase.GetWaylaidCrateById(248683), { forceRefresh = true })
+    AssertNear(crateBoost.effectiveFavor, 6.25, 1e-4, "Performance Bonus +25% scales 5 Favor to 6.25 effective Favor")
+    AssertNear(crateBoost.costPerFavor, 400, 1e-4, "Performance Bonus +25% lowers costPerFavor from 500c to 400c")
+    -- Receipt: 400 * 15 / (50 * 1.2) = 100c/Rep
+    AssertNear(crateBoost.receiptCostPerRep, 100, 1e-4, "Combined Diplomat +20% and Perf Bonus +25% lower Receipt costPerRep to 100c/Rep")
+
+    local writBoost = PF.ReputationEngine.EvaluateCraftsmanWrit(PF.ReputationDatabase.GetCraftsmanWritById(264034), { forceRefresh = true })
+    AssertNear(writBoost.effectiveRep, 210, 1e-4, "Diplomat +20% scales 175 Rep to 210 effective Rep")
+    AssertNear(writBoost.costPerRep, 28000 / 210, 1e-4, "Diplomat +20% lowers Writ costPerRep from 160c to 133.33c")
+
+    -- Verify Writ-vs-Receipt crossover in GetSupplyBenchmark
+    -- Adjust prices so Writ is cheaper at 0% Perf Bonus, then Crate+Receipt wins once Perf Bonus is high!
+    _G.PCF_DB.prices[2770] = { minBuyout = 120, lastUpdated = Mock.currentTime } -- 20x = 24s + 5s = 29s => 580c/Favor => Receipt 174c/Rep
+    PF.ReputationEngine.InvalidateTooltipCache()
+    local bmZero = PF.ReputationEngine.GetSupplyBenchmark({
+        legacyDiplomatPercent = 0,
+        legacyPerformanceBonusPercent = 0,
+        forceRefresh = true,
+    })
+    Assert(bmZero.bestRepSource == "WRIT",
+        "Benchmark prefers WRIT (160c/Rep) over Crate/Receipt (174c/Rep) at 0% Performance Bonus")
+
+    local bmPerf = PF.ReputationEngine.GetSupplyBenchmark({
+        legacyDiplomatPercent = 0,
+        legacyPerformanceBonusPercent = 25,
+        forceRefresh = true,
+    })
+    Assert(bmPerf.bestRepSource == "RECEIPT",
+        "Benchmark flips to RECEIPT (139.2c/Rep) over WRIT (160c/Rep) when Performance Bonus is +25%")
+
+    -- Restore 0% perks for tooltip line assertions
+    Profitable_DB.settings.legacyDiplomatPercent = 0
+    Profitable_DB.settings.legacyPerformanceBonusPercent = 0
+    _G.PCF_DB.prices[2770] = { minBuyout = 100, lastUpdated = Mock.currentTime }
+    PF.ReputationEngine.InvalidateTooltipCache()
+
+    -- 8C. Waylaid Crate Tooltip Lines (Normal + Shift-Expanded + Ready in Bags)
+    Mock.bagCounts = { [2770] = 20, [2771] = 3 }
+    local crateLines = PF.Tooltip.BuildSupplyTooltipLines(248683, nil, "Waylaid Crate: Apprentice Ore", { isShift = false })
+    Assert(crateLines and #crateLines == 2, "Waylaid Crate default tooltip is compact (2 lines)")
+    Assert(crateLines[1].text:find("Crate Fill: 20x Copper Ore", 1, true) ~= nil and crateLines[1].text:find("Ready in Bags!", 1, true) ~= nil,
+        "Waylaid Crate headline shows cheapest fill and (Ready in Bags!) when bags hold >= qty")
+    Assert(crateLines[2].text:find("5 Favor", 1, true) ~= nil and crateLines[2].text:find("via Receipt", 1, true) ~= nil,
+        "Waylaid Crate line 2 displays Favor, cost/Favor, and Receipt cost/Rep")
+
+    local crateShiftLines = PF.Tooltip.BuildSupplyTooltipLines(248683, nil, "Waylaid Crate: Apprentice Ore", { isShift = true })
+    Assert(crateShiftLines and #crateShiftLines == 4, "Waylaid Crate Shift-expanded tooltip lists all fill options")
+    Assert(crateShiftLines[3].text:find("Have: 20/20", 1, true) ~= nil and crateShiftLines[4].text:find("Have: 3/20", 1, true) ~= nil,
+        "Waylaid Crate Shift-expanded lines include live bag counts (Have: X/Y)")
+
+    -- 8D. Craftsman's Writ Tooltip Lines (FILL, BUY on AH, OK, SKIP, Ready in Bags, Title fallback)
+    Mock.bagCounts = {}
+    local writLinesFill = PF.Tooltip.BuildSupplyTooltipLines(264034, nil, "Craftsman's Writ: Shadow Goggles", { isShift = false, isOnAH = false })
+    Assert(writLinesFill and #writLinesFill == 2 and writLinesFill[2].text:find("FILL", 1, true) ~= nil,
+        "Competitive Craftsman's Writ shows FILL verdict off-AH")
+    local writLinesBuy = PF.Tooltip.BuildSupplyTooltipLines(264034, nil, "Craftsman's Writ: Shadow Goggles", { isShift = false, isOnAH = true })
+    Assert(writLinesBuy and writLinesBuy[2].text:find("BUY", 1, true) ~= nil,
+        "Competitive Craftsman's Writ shows BUY verdict on-AH")
+
+    -- Raise Shadow Goggles price to trigger SKIP verdict
+    _G.PCF_DB.prices[4373] = { minBuyout = 65000, lastUpdated = Mock.currentTime } -- 6g50s -> 400c/Rep >> 150c*1.5
+    local writLinesSkip = PF.Tooltip.BuildSupplyTooltipLines(264034, nil, "Craftsman's Writ: Shadow Goggles", { isShift = false, isOnAH = false })
+    Assert(writLinesSkip and writLinesSkip[2].text:find("SKIP", 1, true) ~= nil and writLinesSkip[2].text:find("Cheaper via Crate/Receipt", 1, true) ~= nil,
+        "Overpriced Craftsman's Writ shows SKIP verdict with reason")
+
+    -- When target item is in bags, verdict upgrades to FILL with (Ready in Bags!)
+    Mock.bagCounts = { [4373] = 1 }
+    local writLinesReady = PF.Tooltip.BuildSupplyTooltipLines(264034, nil, "Craftsman's Writ: Shadow Goggles", { isShift = false, isOnAH = false })
+    Assert(writLinesReady and writLinesReady[1].text:find("Ready in Bags!", 1, true) ~= nil and writLinesReady[2].text:find("FILL", 1, true) ~= nil,
+        "Craftsman's Writ with target item in bags shows (Ready in Bags!) and FILL verdict")
+
+    -- Title-text fallback for unindexed writ ID
+    local writFallback = PF.Tooltip.BuildSupplyTooltipLines(999888, nil, "Craftsman's Writ: Shadow Goggles", { isShift = false })
+    Assert(writFallback and writFallback[1].text:find("Shadow Goggles", 1, true) ~= nil,
+        "Craftsman's Writ resolves via tooltip title fallback when writItemId is unknown")
+
+    -- 8E. OK verdict tier (between 1.15x and 1.50x benchmark)
+    Mock.bagCounts = {}
+    -- Benchmark = 150c/Rep; 1.30x = 195c/Rep => off-AH fillCost = 175 * 195 = 34125c
+    _G.PCF_DB.prices[4373] = { minBuyout = 34125, lastUpdated = Mock.currentTime }
+    local writLinesOK = PF.Tooltip.BuildSupplyTooltipLines(264034, nil, "Craftsman's Writ: Shadow Goggles", { isShift = false, isOnAH = false })
+    Assert(writLinesOK and writLinesOK[2].text:find("OK", 1, true) ~= nil,
+        "Mid-efficiency Craftsman's Writ (1.30x benchmark) shows OK verdict")
+
+    -- 8F. Sealed Writ Tooltip Lines
+    Profitable_DB.settings.legacyDiplomatPercent = 20
+    local sealedLines = PF.Tooltip.BuildSupplyTooltipLines(262889, nil, "Sealed Expert's Writ", { isShift = false })
+    Assert(sealedLines and #sealedLines == 2 and sealedLines[1].text:find("Expert", 1, true) ~= nil and sealedLines[1].text:find("+270 Rep", 1, true) ~= nil,
+        "Sealed Expert's Writ tooltip scales 225 base Rep to +270 Rep with Diplomat +20%")
+    Profitable_DB.settings.legacyDiplomatPercent = 0
+
+    -- 8F2. One-Time Writ Completion Tracking (QUEST_TURNED_IN, IsQuestFlaggedCompleted, exclusion & COMPLETED tooltip)
+    Assert(PF.IsWritCompleted(264034) == false, "Shadow Goggles writ starts uncompleted")
+    local recorded = PF.HandleQuestTurnedIn(99901, "Craftsman's Writ: Shadow Goggles")
+    Assert(recorded == true and PF.IsWritCompleted(264034) == true and PF.IsWritCompleted("Craftsman's Writ: Shadow Goggles") == true,
+        "HandleQuestTurnedIn records one-time Craftsman's Writ completion by ID and name")
+    local excludedAfterDone = PF.ReputationEngine.FindTopCraftsmanWrits({ topCount = 10 })
+    local foundDone = false
+    for _, w in ipairs(excludedAfterDone) do
+        if w.writItemId == 264034 then foundDone = true end
+    end
+    Assert(not foundDone, "Completed writ is excluded from FindTopCraftsmanWrits")
+    local completedLines = PF.Tooltip.BuildSupplyTooltipLines(264034, nil, "Craftsman's Writ: Shadow Goggles", { isShift = false })
+    Assert(completedLines and completedLines[2].text:find("COMPLETED", 1, true) ~= nil and completedLines[2].text:find("Already turned in", 1, true) ~= nil,
+        "Completed writ displays red COMPLETED (Already turned in) badge in tooltip")
+    PF.MarkWritCompleted(264034, false)
+    Assert(PF.IsWritCompleted(264034) == false, "MarkWritCompleted(id, false) clears completion flag")
+
+    -- C_QuestLog.IsQuestFlaggedCompleted integration
+    local origCQuestLog = _G.C_QuestLog
+    _G.C_QuestLog = {
+        IsQuestFlaggedCompleted = function(qId) return qId == 77777 end,
+    }
+    Assert(PF.IsWritCompleted({ writItemId = 264048, questId = 77777 }) == true,
+        "IsWritCompleted respects C_QuestLog.IsQuestFlaggedCompleted when questId is known")
+    _G.C_QuestLog = origCQuestLog
+
+    -- 8G. Material Reverse-Lookup (Cheapest fill default, non-cheapest Shift-only)
+    local copperRevLines = PF.Tooltip.BuildSupplyTooltipLines(2770, nil, "Copper Ore", { isShift = false })
+    Assert(copperRevLines and #copperRevLines == 1 and copperRevLines[1].text:find("Cheapest fill for Waylaid Crate: Apprentice Ore", 1, true) ~= nil,
+        "Cheapest crate fill (Copper Ore) shows 1-line Supply Use hint by default")
+    local tinRevNormal = PF.Tooltip.BuildSupplyTooltipLines(2771, nil, "Tin Ore", { isShift = false })
+    Assert(tinRevNormal == nil,
+        "Non-cheapest crate fill (Tin Ore) stays hidden when Shift is not held")
+    local tinRevShift = PF.Tooltip.BuildSupplyTooltipLines(2771, nil, "Tin Ore", { isShift = true })
+    Assert(tinRevShift and #tinRevShift == 1 and tinRevShift[1].text:find("Fill option for Waylaid Crate: Apprentice Ore", 1, true) ~= nil,
+        "Non-cheapest crate fill (Tin Ore) shows hint when Shift is held")
+
+    -- 8H. Coexistence with DE tooltip on disenchantable green Writ target item (Shadow Goggles 4373)
+    local tt = _G.GameTooltip
+    tt:ClearLines()
+    tt:AddLine("Shadow Goggles")
+    tt.itemName = "Shadow Goggles"
+    tt.itemLink = "|cff1eff00|Hitem:4373:0:0:0:0:0:0:0|h[Shadow Goggles]|h|r"
+    Profitable_DB.settings.showDisenchantTooltip = true
+    Profitable_DB.settings.showSupplyMatTooltip = true
+    Profitable_DB.settings.showWritCrateTooltip = true
+    Profitable_DB.itemCache = Profitable_DB.itemCache or {}
+    Profitable_DB.itemCache[4373] = {
+        name = "Shadow Goggles", quality = 2, itemLevel = 25, classID = 4, invType = "INVTYPE_HEAD", vendorSell = 500,
+    }
+    PF.Tooltip.OnTooltipSetItem(tt)
+    local sawDE, sawSupply = false, false
+    for _, line in ipairs(tt.lines) do
+        if line:find("^DE  Price:") then sawDE = true end
+        if line:find("Supply Use:", 1, true) then sawSupply = true end
+    end
+    Assert(sawDE and sawSupply, "Disenchantable green Writ target (Shadow Goggles) renders both DE Price and Supply Use lines cleanly")
+    local lineCountBefore = #tt.lines
+    PF.Tooltip.OnTooltipSetItem(tt)
+    Assert(#tt.lines == lineCountBefore, "Repeated OnTooltipSetItem updates DE + Supply lines in-place without duplication")
+    local supplyFS = _G["GameTooltipTextLeft" .. lineCountBefore]
+    tt:ClearLines()
+    if supplyFS and supplyFS.GetFont then
+        local _, restoredH = supplyFS:GetFont()
+        Assert(restoredH == 12, "ClearLines restores font size on Supply Use FontString")
+    end
+
+    -- Independent toggle: showSupplyMatTooltip = false suppresses material hint without hiding DE
+    Profitable_DB.settings.showSupplyMatTooltip = false
+    tt:ClearLines()
+    tt:AddLine("Shadow Goggles")
+    tt.itemName = "Shadow Goggles"
+    tt.itemLink = "|cff1eff00|Hitem:4373:0:0:0:0:0:0:0|h[Shadow Goggles]|h|r"
+    PF.Tooltip.OnTooltipSetItem(tt)
+    local sawDE2, sawSupply2 = false, false
+    for _, line in ipairs(tt.lines) do
+        if line:find("^DE  Price:") then sawDE2 = true end
+        if line:find("Supply Use:", 1, true) then sawSupply2 = true end
+    end
+    Assert(sawDE2 and not sawSupply2, "Setting showSupplyMatTooltip=false suppresses Supply Use line while keeping DE line")
+    Profitable_DB.settings.showSupplyMatTooltip = true
+    tt:ClearLines()
+
+    -- 8I. [Ready] tag in SideWindow Reputation tab & DetailWindow + Options UI controls
+    Mock.bagCounts = { [2770] = 20 }
+    PF.ReputationEngine.FindTopPlaysForProvider("SUPPLY_FACTION", { forceRefresh = true })
+    PF.SideWindow.SetTab("REPUTATION")
+    PF.SideWindow.Refresh()
+    local crateRowText = sf.repCurrencyButtons[1].mainText and sf.repCurrencyButtons[1].mainText:GetText() or ""
+    Assert(crateRowText:find("%[Ready%]") ~= nil, "SideWindow Reputation tab displays [Ready] tag when crate fill mats are in bags")
+    sf.repCurrencyButtons[1]:Click()
+    local dwReadyTitle = PF.DetailWindow.frame.titleText and PF.DetailWindow.frame.titleText:GetText() or ""
+    Assert(dwReadyTitle:find("%[Ready%]") ~= nil, "DetailWindow displays [Ready] tag when crate fill mats are in bags")
+
+    PF.SideWindow.ToggleSettingsWindow()
+    Assert(_G.PF_SettingRow_WritCrateTooltip ~= nil and _G.PF_SettingRow_SupplyMatTooltip ~= nil,
+        "Options window creates Writ/Crate and Supply Material tooltip toggles")
+    Assert(_G.PF_SettingsDiplomatInput ~= nil and _G.PF_SettingsPerfBonusInput ~= nil and _G.PF_SettingsLegacyApplyButton ~= nil,
+        "Options window creates Legacy Tree perk inputs (Diplomat % and Performance Bonus %)")
+    PF.SideWindow.SetLegacyPerks(15, 25, true)
+    Assert(Profitable_DB.settings.legacyDiplomatPercent == 15 and Profitable_DB.settings.legacyPerformanceBonusPercent == 25,
+        "SetLegacyPerks persists Diplomat % and Performance Bonus % settings")
+    if _G.PF_SettingsWindow and _G.PF_SettingsWindow.Hide then
+        _G.PF_SettingsWindow:Hide()
+    end
+
+    _G.PCF_DB.prices = savedPrices
+    Profitable_DB.settings.legacyDiplomatPercent = 0
+    Profitable_DB.settings.legacyPerformanceBonusPercent = 0
+    PF.ReputationEngine.InvalidateTooltipCache()
 
     PF.DetailWindow.frame:Hide()
     sf:Hide()

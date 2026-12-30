@@ -127,6 +127,20 @@ local SETTINGS_OPTIONS = {
         defaultVal = true,
     },
     {
+        key = "showWritCrateTooltip",
+        frameName = "PF_SettingRow_WritCrateTooltip",
+        label = "Show Writ & Waylaid Crate Tooltips",
+        desc = "Show fill cost, efficiency, bag readiness, and FILL/BUY/OK/SKIP verdict on Crates & Writs.",
+        defaultVal = true,
+    },
+    {
+        key = "showSupplyMatTooltip",
+        frameName = "PF_SettingRow_SupplyMatTooltip",
+        label = "Show Supply Material Reverse-Lookup Tooltips",
+        desc = "Show a subtle hint on materials used in Waylaid Crates or Craftsman's Writs (Shift for all).",
+        defaultVal = true,
+    },
+    {
         key = "showCraftPlays",
         frameName = "PF_SettingRow_Craft",
         label = "Include Crafting Plays (Craft & AH / Craft & Vendor)",
@@ -767,6 +781,25 @@ function PF.SideWindow.RefreshFilterControls()
         end
     end
 
+    if settingsFrame and settingsFrame.legacyTitleText then
+        local dip = (PF.GetLegacyDiplomatPercent and PF.GetLegacyDiplomatPercent()) or 0
+        local perf = (PF.GetLegacyPerformanceBonusPercent and PF.GetLegacyPerformanceBonusPercent()) or 0
+        if dip > 0 or perf > 0 then
+            settingsFrame.legacyTitleText:SetText(string.format(
+                "Legacy Tree Perks: |cff00ff88Diplomat +%g%%|r  |  |cff00ccffPerf. Bonus +%g%%|r",
+                dip, perf
+            ))
+        else
+            settingsFrame.legacyTitleText:SetText("Legacy Tree Perks: |cffaaaaaa0% (enter Diplomat / Perf. Bonus % for WoW: Forever)|r")
+        end
+        if settingsFrame.diplomatInput and not (settingsFrame.diplomatInput.HasFocus and settingsFrame.diplomatInput:HasFocus()) then
+            settingsFrame.diplomatInput:SetText(tostring(dip))
+        end
+        if settingsFrame.perfBonusInput and not (settingsFrame.perfBonusInput.HasFocus and settingsFrame.perfBonusInput:HasFocus()) then
+            settingsFrame.perfBonusInput:SetText(tostring(perf))
+        end
+    end
+
     if settingsFrame and settingsFrame.snoozedTitleText then
         local snoozed = (PF.GetActiveSnoozedPlays and PF.GetActiveSnoozedPlays()) or {}
         if #snoozed > 0 then
@@ -818,6 +851,37 @@ function PF.SideWindow.SetCustomBudget(inputValue, quiet)
     return true, copper
 end
 
+function PF.SideWindow.SetLegacyPerks(diplomatPct, perfPct, quiet)
+    local d = tonumber(diplomatPct)
+    local p = tonumber(perfPct)
+    if d == nil or d ~= d or d < 0 or d >= math.huge then
+        d = 0
+    end
+    if p == nil or p ~= p or p < 0 or p >= math.huge then
+        p = 0
+    end
+    d = math.max(0, math.min(100, d))
+    p = math.max(0, math.min(200, p))
+
+    Profitable_DB = Profitable_DB or {}
+    Profitable_DB.settings = Profitable_DB.settings or {}
+    Profitable_DB.settings.legacyDiplomatPercent = d
+    Profitable_DB.settings.legacyPerformanceBonusPercent = p
+
+    if PF.ReputationEngine and PF.ReputationEngine.InvalidateTooltipCache then
+        PF.ReputationEngine.InvalidateTooltipCache()
+    end
+    PF.SideWindow.ApplyFilterChange()
+
+    if not quiet then
+        print(string.format(
+            "|cff00ff88[Profitable]|r Legacy Tree Perks updated: Diplomat +%g%% Rep, Performance Bonus +%g%% Favor.",
+            d, p
+        ))
+    end
+    return true, d, p
+end
+
 function PF.SideWindow.ApplySnoozeChange()
     local status = (PF.GetAHDataStatus and PF.GetAHDataStatus()) or "FRESH"
     if status == "FRESH" and not PF.AHVerifier.IsRunning() then
@@ -846,6 +910,25 @@ function PF.SideWindow.ApplySnoozeChange()
             end
         end
     end
+    if settingsFrame and settingsFrame.legacyTitleText then
+        local dip = (PF.GetLegacyDiplomatPercent and PF.GetLegacyDiplomatPercent()) or 0
+        local perf = (PF.GetLegacyPerformanceBonusPercent and PF.GetLegacyPerformanceBonusPercent()) or 0
+        if dip > 0 or perf > 0 then
+            settingsFrame.legacyTitleText:SetText(string.format(
+                "Legacy Tree Perks: |cff00ff88Diplomat +%g%%|r  |  |cff00ccffPerf. Bonus +%g%%|r",
+                dip, perf
+            ))
+        else
+            settingsFrame.legacyTitleText:SetText("Legacy Tree Perks: |cffaaaaaa0% (enter Diplomat / Perf. Bonus % for WoW: Forever)|r")
+        end
+        if settingsFrame.diplomatInput and not (settingsFrame.diplomatInput.HasFocus and settingsFrame.diplomatInput:HasFocus()) then
+            settingsFrame.diplomatInput:SetText(tostring(dip))
+        end
+        if settingsFrame.perfBonusInput and not (settingsFrame.perfBonusInput.HasFocus and settingsFrame.perfBonusInput:HasFocus()) then
+            settingsFrame.perfBonusInput:SetText(tostring(perf))
+        end
+    end
+
     if settingsFrame and settingsFrame.snoozedTitleText then
         local snoozed = (PF.GetActiveSnoozedPlays and PF.GetActiveSnoozedPlays()) or {}
         if #snoozed > 0 then
@@ -916,7 +999,10 @@ function PF.SideWindow.ToggleSetting(key, defaultVal)
     if key == "includeAllCharRecipes" and Profitable_DB.settings[key] == true and Profitable_DB.settings.showCraftPlays == false then
         Profitable_DB.settings.showCraftPlays = true
     end
-    if key == "showDisenchantTooltip" then
+    if key == "showDisenchantTooltip" or key == "showWritCrateTooltip" or key == "showSupplyMatTooltip" then
+        if PF.ReputationEngine and PF.ReputationEngine.InvalidateTooltipCache then
+            PF.ReputationEngine.InvalidateTooltipCache()
+        end
         PF.SideWindow.RefreshFilterControls()
         return Profitable_DB.settings[key]
     end
@@ -1084,8 +1170,9 @@ local function EnsureSettingsWindow()
     local afterListY = listStartY - (#SETTINGS_OPTIONS * rowPitch) - 4
     local sourceCardHeight = 52
     local budgetCardHeight = 62
+    local legacyCardHeight = 58
     local snoozedCardHeight = 50
-    local totalHeight = math.abs(afterListY) + sourceCardHeight + 6 + budgetCardHeight + 6 + snoozedCardHeight + 46
+    local totalHeight = math.abs(afterListY) + sourceCardHeight + 6 + budgetCardHeight + 6 + legacyCardHeight + 6 + snoozedCardHeight + 46
 
     settingsFrame = CreateFrame("Frame", "PF_SettingsWindow", _G.UIParent)
     if settingsFrame.SetSize then settingsFrame:SetSize(430, totalHeight) end
@@ -1254,8 +1341,77 @@ local function EnsureSettingsWindow()
     settingsFrame.budgetApplyBtn = budgetApplyBtn
     settingsFrame.budgetAutoBtn = budgetAutoBtn
 
+    -- Legacy Tree Perks Card (Diplomat Rep % & Performance Bonus Favor %)
+    local legacyYOff = budgetYOff - budgetCardHeight - 6
+    local legacyCard = CreateFrame("Frame", "PF_SettingsLegacyCard", settingsFrame)
+    if legacyCard.SetSize then legacyCard:SetSize(402, legacyCardHeight) end
+    if legacyCard.SetPoint then legacyCard:SetPoint("TOPLEFT", settingsFrame, "TOPLEFT", 14, legacyYOff) end
+    SetBackdropSafe(legacyCard, 0.10, 0.13, 0.18, 0.94)
+
+    local legacyTitleText = legacyCard.CreateFontString and legacyCard:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    if legacyTitleText then
+        if legacyTitleText.SetPoint then legacyTitleText:SetPoint("TOPLEFT", legacyCard, "TOPLEFT", 8, -5) end
+        if legacyTitleText.SetWidth then legacyTitleText:SetWidth(386) end
+        if legacyTitleText.SetJustifyH then legacyTitleText:SetJustifyH("LEFT") end
+    end
+
+    local dipLabel = legacyCard.CreateFontString and legacyCard:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    if dipLabel then
+        if dipLabel.SetPoint then dipLabel:SetPoint("BOTTOMLEFT", legacyCard, "BOTTOMLEFT", 8, 10) end
+        if dipLabel.SetText then dipLabel:SetText("Diplomat %:") end
+    end
+
+    local diplomatInput = CreateFrame("EditBox", "PF_SettingsDiplomatInput", legacyCard, "InputBoxTemplate")
+    if diplomatInput.SetSize then diplomatInput:SetSize(46, 20) end
+    if diplomatInput.SetPoint then diplomatInput:SetPoint("LEFT", dipLabel, "RIGHT", 8, 0) end
+    if diplomatInput.SetAutoFocus then pcall(diplomatInput.SetAutoFocus, diplomatInput, false) end
+    if diplomatInput.SetMaxLetters then pcall(diplomatInput.SetMaxLetters, diplomatInput, 6) end
+
+    local perfLabel = legacyCard.CreateFontString and legacyCard:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    if perfLabel then
+        if perfLabel.SetPoint then perfLabel:SetPoint("LEFT", diplomatInput, "RIGHT", 14, 0) end
+        if perfLabel.SetText then perfLabel:SetText("Perf. Bonus %:") end
+    end
+
+    local perfBonusInput = CreateFrame("EditBox", "PF_SettingsPerfBonusInput", legacyCard, "InputBoxTemplate")
+    if perfBonusInput.SetSize then perfBonusInput:SetSize(46, 20) end
+    if perfBonusInput.SetPoint then perfBonusInput:SetPoint("LEFT", perfLabel, "RIGHT", 8, 0) end
+    if perfBonusInput.SetAutoFocus then pcall(perfBonusInput.SetAutoFocus, perfBonusInput, false) end
+    if perfBonusInput.SetMaxLetters then pcall(perfBonusInput.SetMaxLetters, perfBonusInput, 6) end
+
+    local function CommitLegacyPerks()
+        local rawDip = (diplomatInput.GetText and diplomatInput:GetText()) or "0"
+        local rawPerf = (perfBonusInput.GetText and perfBonusInput:GetText()) or "0"
+        if diplomatInput.ClearFocus then pcall(diplomatInput.ClearFocus, diplomatInput) end
+        if perfBonusInput.ClearFocus then pcall(perfBonusInput.ClearFocus, perfBonusInput) end
+        PF.SideWindow.SetLegacyPerks(rawDip, rawPerf)
+    end
+
+    diplomatInput:SetScript("OnEnterPressed", CommitLegacyPerks)
+    perfBonusInput:SetScript("OnEnterPressed", CommitLegacyPerks)
+    diplomatInput:SetScript("OnEscapePressed", function(self)
+        if self.ClearFocus then pcall(self.ClearFocus, self) end
+        PF.SideWindow.RefreshFilterControls()
+    end)
+    perfBonusInput:SetScript("OnEscapePressed", function(self)
+        if self.ClearFocus then pcall(self.ClearFocus, self) end
+        PF.SideWindow.RefreshFilterControls()
+    end)
+
+    local legacyApplyBtn = CreateFrame("Button", "PF_SettingsLegacyApplyButton", legacyCard, "UIPanelButtonTemplate")
+    if legacyApplyBtn.SetSize then legacyApplyBtn:SetSize(74, 22) end
+    if legacyApplyBtn.SetPoint then legacyApplyBtn:SetPoint("BOTTOMRIGHT", legacyCard, "BOTTOMRIGHT", -8, 8) end
+    if legacyApplyBtn.SetText then legacyApplyBtn:SetText("Apply") end
+    legacyApplyBtn:SetScript("OnClick", CommitLegacyPerks)
+
+    settingsFrame.legacyCard = legacyCard
+    settingsFrame.legacyTitleText = legacyTitleText
+    settingsFrame.diplomatInput = diplomatInput
+    settingsFrame.perfBonusInput = perfBonusInput
+    settingsFrame.legacyApplyBtn = legacyApplyBtn
+
     -- Snoozed / Hidden Plays Management Card
-    local snoozedYOff = budgetYOff - budgetCardHeight - 6
+    local snoozedYOff = legacyYOff - legacyCardHeight - 6
     local snoozedCard = CreateFrame("Frame", "PF_SettingsSnoozedCard", settingsFrame)
     if snoozedCard.SetSize then snoozedCard:SetSize(402, snoozedCardHeight) end
     if snoozedCard.SetPoint then snoozedCard:SetPoint("TOPLEFT", settingsFrame, "TOPLEFT", 14, snoozedYOff) end
@@ -1311,9 +1467,18 @@ local function EnsureSettingsWindow()
         end
         Profitable_DB.settings.priceSource = "AUTO"
         Profitable_DB.settings.customBudgetCopper = 0
+        Profitable_DB.settings.legacyDiplomatPercent = 0
+        Profitable_DB.settings.legacyPerformanceBonusPercent = 0
+        if PF.ReputationEngine and PF.ReputationEngine.InvalidateTooltipCache then
+            PF.ReputationEngine.InvalidateTooltipCache()
+        end
         SyncPCFScanButtonForPriceSource()
         if budgetInput.ClearFocus then pcall(budgetInput.ClearFocus, budgetInput) end
         if budgetInput.SetText then budgetInput:SetText("") end
+        if diplomatInput.ClearFocus then pcall(diplomatInput.ClearFocus, diplomatInput) end
+        if diplomatInput.SetText then diplomatInput:SetText("0") end
+        if perfBonusInput.ClearFocus then pcall(perfBonusInput.ClearFocus, perfBonusInput) end
+        if perfBonusInput.SetText then perfBonusInput:SetText("0") end
         PF.SideWindow.ApplyFilterChange()
     end)
 
@@ -2842,8 +3007,11 @@ local function RefreshReputationRows()
             btn._needsAHScan = false
             btn:Show()
             local rewardLabel = play.currencyName or "Favor"
+            local readyTag = (PF.ReputationEngine and PF.ReputationEngine.IsPlayReadyInBags and PF.ReputationEngine.IsPlayReadyInBags(play))
+                and " |cff00ff00[Ready]|r"
+                or ""
             if btn.mainText then
-                btn.mainText:SetText(string.format("#%d %s  |cff00ff88+%d %s|r", i, play.crateName or play.playTitle or "Crate", play.favorReward or play.rewardAmount or 0, rewardLabel))
+                btn.mainText:SetText(string.format("#%d %s  |cff00ff88+%d %s|r%s", i, play.crateName or play.playTitle or "Crate", play.favorReward or play.rewardAmount or 0, rewardLabel, readyTag))
             end
             if btn.subText then
                 if play.bestFill then
@@ -2890,8 +3058,11 @@ local function RefreshReputationRows()
             btn._needsAHScan = false
             btn:Show()
             local skillTag = play.givesSkillUp and " |cff00ff00[+Skill]|r" or ""
+            local readyTag = (PF.ReputationEngine and PF.ReputationEngine.IsPlayReadyInBags and PF.ReputationEngine.IsPlayReadyInBags(play))
+                and " |cff00ff00[Ready]|r"
+                or ""
             if btn.mainText then
-                btn.mainText:SetText(string.format("#%d %s  |cff00ccff+%d Rep|r%s", i, play.writName or play.playTitle or "Writ", play.repReward or play.rewardAmount or 0, skillTag))
+                btn.mainText:SetText(string.format("#%d %s  |cff00ccff+%d Rep|r%s%s", i, play.writName or play.playTitle or "Writ", play.repReward or play.rewardAmount or 0, skillTag, readyTag))
             end
             if btn.subText then
                 if play.targetItemName then

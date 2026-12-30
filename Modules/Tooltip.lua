@@ -311,9 +311,280 @@ function PF.Tooltip.BuildTooltipLines(itemId, itemLink, isBound)
     return priceLine, matsLine
 end
 
+local function FormatRewardNumber(val)
+    if type(val) ~= "number" or val ~= val then return "0" end
+    if math.abs(val - math.floor(val + 0.5)) < 0.05 then
+        return string.format("%d", math.floor(val + 0.5))
+    end
+    return string.format("%.1f", val)
+end
+
+local function IsShiftHeld(options)
+    if type(options) == "table" and options.isShift ~= nil then
+        return options.isShift == true
+    end
+    if _G.IsShiftKeyDown then
+        local ok, down = pcall(_G.IsShiftKeyDown)
+        if ok and not IsSecret(down) then
+            return down == true
+        end
+    end
+    return false
+end
+
+local function IsHoveringOnAuctionHouse(tooltip, options)
+    if type(options) == "table" and options.isOnAH ~= nil then
+        return options.isOnAH == true
+    end
+    local ahFrame = _G.AuctionHouseFrame or _G.AuctionFrame
+    if not ahFrame or not ahFrame.IsShown then
+        return false
+    end
+    local okShown, shown = pcall(ahFrame.IsShown, ahFrame)
+    if not okShown or not shown then
+        return false
+    end
+    if tooltip and tooltip.GetOwner then
+        local okOwner, owner = pcall(tooltip.GetOwner, tooltip)
+        if okOwner and owner and not IsSecret(owner) then
+            local cur = owner
+            for _ = 1, 8 do
+                if cur == ahFrame then
+                    return true
+                end
+                if not cur.GetParent then break end
+                local okP, p = pcall(cur.GetParent, cur)
+                if not okP or not p or IsSecret(p) then break end
+                cur = p
+            end
+        end
+    end
+    return false
+end
+
+local function FormatSourceTag(source, readyInBags)
+    if readyInBags then
+        return "|cff00ff88(Ready in Bags!)|r"
+    end
+    if source == "Vendor" then
+        return "|cffffcc00(Vendor)|r"
+    elseif source == "Craft" then
+        return "|cff00ff88(Craft)|r"
+    elseif source == "AH" then
+        return "|cff66ccff(AH)|r"
+    end
+    return ""
+end
+
+local function PushLine(lines, text, r, g, b, small, wrap)
+    table.insert(lines, {
+        text = text,
+        r = r or 1,
+        g = g or 1,
+        b = b or 1,
+        small = small == true,
+        wrap = wrap ~= false,
+    })
+end
+
+function PF.Tooltip.BuildSupplyTooltipLines(itemId, itemLink, titleText, options)
+    if not PF.ReputationDatabase or not PF.ReputationEngine then
+        return nil
+    end
+    options = options or {}
+    local settings = (Profitable_DB and Profitable_DB.settings) or {}
+    local showWritCrate = (settings.showWritCrateTooltip ~= false)
+    local showSupplyMat = (settings.showSupplyMatTooltip ~= false)
+    local isShift = IsShiftHeld(options)
+    local lines = {}
+
+    -- 1. Waylaid Crate
+    if showWritCrate and itemId and PF.ReputationDatabase.GetWaylaidCrateById and PF.ReputationDatabase.GetWaylaidCrateById(itemId) then
+        local eval = PF.ReputationEngine.EvaluateCrateForTooltip(itemId, options)
+        if not eval then return nil end
+
+        local best = eval.bestFill
+        if best then
+            local costText = (eval.fillCost and eval.fillCost > 0) and FormatTooltipMoney(eval.fillCost) or "??"
+            local netPart = ""
+            if eval.netCost ~= nil and eval.fillCost and eval.fillCost > 0 then
+                netPart = string.format(" (Net: %s)", FormatTooltipMoney(eval.netCost))
+            end
+            local tag = FormatSourceTag(best.source, eval.hasReadyInBags)
+            if tag ~= "" then tag = " " .. tag end
+            PushLine(lines, string.format("Crate Fill: %dx %s — %s%s%s", best.quantity, best.name, costText, netPart, tag), 1, 1, 1, false, false)
+        else
+            PushLine(lines, "Crate Fill: |cff9d9d9dNo fill options available|r", 1, 1, 1, false, false)
+        end
+
+        local effParts = { string.format("%s Favor", FormatRewardNumber(eval.effectiveFavor)) }
+        if eval.costPerFavor and eval.costPerFavor > 0 then
+            table.insert(effParts, string.format("%s/Favor", FormatTooltipMoney(eval.costPerFavor)))
+        end
+        local effLine = "  " .. table.concat(effParts, " • ")
+        if eval.receiptCostPerRep and eval.receiptCostPerRep > 0 then
+            effLine = effLine .. string.format(" (%s/Rep via Receipt)", FormatTooltipMoney(eval.receiptCostPerRep))
+        end
+        PushLine(lines, effLine, 0.78, 0.78, 0.78, true, true)
+
+        if isShift then
+            for _, opt in ipairs(eval.allFillOptions or {}) do
+                local oCost = (opt.totalCost and opt.totalCost > 0) and FormatTooltipMoney(opt.totalCost) or "??"
+                local haveText = string.format("(Have: %d/%d)", opt.bagCount or 0, opt.quantity or 1)
+                if opt.readyInBags then
+                    PushLine(lines, string.format("  |cff00ff88%dx %s: %s %s|r", opt.quantity, opt.name, oCost, haveText), 0.78, 0.78, 0.78, true, false)
+                else
+                    PushLine(lines, string.format("  %dx %s: %s %s", opt.quantity, opt.name, oCost, haveText), 0.78, 0.78, 0.78, true, false)
+                end
+            end
+        end
+        return lines
+    end
+
+    -- 2. Sealed Writ (IDs 262888-262890)
+    if showWritCrate and itemId and PF.ReputationDatabase.GetSealedWritById and PF.ReputationDatabase.GetSealedWritById(itemId) then
+        local eval = PF.ReputationEngine.EvaluateSealedWritForTooltip(itemId, options)
+        if not eval then return nil end
+
+        local repStr = FormatRewardNumber(eval.effectiveRep)
+        local baseNote = ""
+        if eval.legacyDiplomatPercent and eval.legacyDiplomatPercent > 0 then
+            baseNote = string.format(" |cff9d9d9d(base %d)|r", eval.baseRep)
+        end
+        PushLine(lines, string.format("Sealed Writ (%s): |cff00ccff+%s Rep|r%s", eval.tier or "?", repStr, baseNote), 1, 1, 1, false, false)
+
+        local bm = eval.benchmark
+        local bmParts = {}
+        if bm and bm.bestWritCostPerRep and bm.bestWritCostPerRep > 0 then
+            table.insert(bmParts, string.format("Best Writ: %s/Rep", FormatTooltipMoney(bm.bestWritCostPerRep)))
+        end
+        if bm and bm.bestReceiptCostPerRep and bm.bestReceiptCostPerRep > 0 then
+            table.insert(bmParts, string.format("Receipt: %s/Rep", FormatTooltipMoney(bm.bestReceiptCostPerRep)))
+        end
+        if #bmParts > 0 then
+            PushLine(lines, "  " .. table.concat(bmParts, " • "), 0.78, 0.78, 0.78, true, true)
+        end
+        return lines
+    end
+
+    -- 3. Craftsman's Writ (ID lookup or title-text fallback)
+    local isWritCandidate = false
+    if showWritCrate then
+        if itemId and PF.ReputationDatabase.GetCraftsmanWritById and PF.ReputationDatabase.GetCraftsmanWritById(itemId) then
+            isWritCandidate = true
+        elseif type(titleText) == "string" and titleText ~= "" then
+            local cleanTitle = titleText:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", ""):match("^%s*(.-)%s*$") or ""
+            if cleanTitle:find("^Craftsman's Writ:%s*.+") then
+                isWritCandidate = true
+            end
+        end
+    end
+
+    if isWritCandidate then
+        local eval = PF.ReputationEngine.EvaluateWritForTooltip(itemId, titleText, options)
+        if not eval then return nil end
+
+        local costText = (eval.totalEvalCost and eval.totalEvalCost > 0)
+            and FormatTooltipMoney(eval.totalEvalCost)
+            or ((eval.fillCost and eval.fillCost > 0) and FormatTooltipMoney(eval.fillCost) or "??")
+        local tag = eval.isCompleted and "" or FormatSourceTag(eval.source, eval.readyInBags or eval.craftMatsReadyInBags)
+        if tag ~= "" then tag = " " .. tag end
+        PushLine(lines, string.format("Writ Fill: %dx %s — %s%s", eval.quantity, eval.targetItemName, costText, tag), 1, 1, 1, false, false)
+
+        local effParts = { string.format("%s Rep", FormatRewardNumber(eval.effectiveRep)) }
+        if eval.costPerRep and eval.costPerRep > 0 then
+            table.insert(effParts, string.format("%s/Rep", FormatTooltipMoney(eval.costPerRep)))
+        end
+        local effLine = "  " .. table.concat(effParts, " • ")
+        if eval.verdict then
+            local badge = string.format("|%s%s|r", eval.verdictColor or "cffffffff", eval.verdict)
+            if (eval.verdict == "SKIP" or eval.verdict == "COMPLETED") and eval.skipReason then
+                badge = badge .. string.format(" |cff9d9d9d(%s)|r", eval.skipReason)
+            end
+            effLine = effLine .. " — " .. badge
+        end
+        PushLine(lines, effLine, 0.78, 0.78, 0.78, true, true)
+
+        if isShift then
+            local details = { string.format("Have: %d/%d", eval.bagCount or 0, eval.quantity or 1) }
+            if eval.craftCost and eval.craftCost > 0 then
+                table.insert(details, "Craft: " .. FormatTooltipMoney(eval.craftCost))
+            end
+            if eval.ahCost and eval.ahCost > 0 then
+                table.insert(details, "AH: " .. FormatTooltipMoney(eval.ahCost))
+            end
+            if eval.benchmark and eval.benchmark.bestCostPerRep and eval.benchmark.bestCostPerRep > 0 then
+                table.insert(details, "Best: " .. FormatTooltipMoney(eval.benchmark.bestCostPerRep) .. "/Rep")
+            end
+            PushLine(lines, "  " .. table.concat(details, " • "), 0.78, 0.78, 0.78, true, true)
+        end
+        return lines
+    end
+
+    -- 4. Material Reverse-Lookup (normal trade goods / crafted items)
+    if showSupplyMat and itemId and PF.ReputationDatabase.GetSupplyUsesForItem then
+        local uses = PF.ReputationDatabase.GetSupplyUsesForItem(itemId)
+        if not uses or ((#uses.crates == 0) and (#uses.writs == 0)) then
+            return nil
+        end
+
+        local cheapestMap = PF.ReputationEngine.GetCheapestCrateFillMap(options)
+        local cheapestCrates = cheapestMap and cheapestMap[itemId] or nil
+
+        if cheapestCrates and #cheapestCrates > 0 then
+            local first = cheapestCrates[1]
+            PushLine(lines, string.format("|cff00ff88Supply Use:|r Cheapest fill for %s (%dx)", first.crateName, first.quantity), 0.78, 0.78, 0.78, true, true)
+            if isShift then
+                local seenCrate = { [first.crateItemId] = true }
+                for i = 2, #cheapestCrates do
+                    local c = cheapestCrates[i]
+                    seenCrate[c.crateItemId] = true
+                    PushLine(lines, string.format("  Cheapest fill for %s (%dx)", c.crateName, c.quantity), 0.68, 0.68, 0.68, true, true)
+                end
+                for _, cu in ipairs(uses.crates) do
+                    if not seenCrate[cu.crateItemId] then
+                        PushLine(lines, string.format("  Fill option for %s (%dx)", cu.crateName, cu.quantity), 0.62, 0.62, 0.62, true, true)
+                    end
+                end
+                for _, wu in ipairs(uses.writs) do
+                    PushLine(lines, string.format("  Writ: %s (%dx)", wu.writName, wu.quantity), 0.62, 0.62, 0.62, true, true)
+                end
+            end
+            return lines
+        end
+
+        if #uses.writs > 0 then
+            local firstW = uses.writs[1]
+            PushLine(lines, string.format("|cff9d9d9dSupply Use: %s (%dx)|r", firstW.writName, firstW.quantity), 0.62, 0.62, 0.62, true, true)
+            if isShift then
+                for i = 2, #uses.writs do
+                    local wu = uses.writs[i]
+                    PushLine(lines, string.format("  Writ: %s (%dx)", wu.writName, wu.quantity), 0.62, 0.62, 0.62, true, true)
+                end
+                for _, cu in ipairs(uses.crates) do
+                    PushLine(lines, string.format("  Fill option for %s (%dx)", cu.crateName, cu.quantity), 0.62, 0.62, 0.62, true, true)
+                end
+            end
+            return lines
+        end
+
+        if isShift and #uses.crates > 0 then
+            for _, cu in ipairs(uses.crates) do
+                PushLine(lines, string.format("|cff9d9d9dSupply Use: Fill option for %s (%dx)|r", cu.crateName, cu.quantity), 0.62, 0.62, 0.62, true, true)
+            end
+            return lines
+        end
+    end
+
+    return nil
+end
+
 function PF.Tooltip.OnTooltipSetItem(tooltip, tooltipData, allowShow)
     if not IsSupportedTooltip(tooltip) then return end
-    if Profitable_DB and Profitable_DB.settings and Profitable_DB.settings.showDisenchantTooltip == false then
+    local settings = (Profitable_DB and Profitable_DB.settings) or {}
+    local showDE = (settings.showDisenchantTooltip ~= false)
+    local showSupply = (settings.showWritCrateTooltip ~= false) or (settings.showSupplyMatTooltip ~= false)
+    if not showDE and not showSupply then
         return
     end
 
@@ -330,8 +601,24 @@ function PF.Tooltip.OnTooltipSetItem(tooltip, tooltipData, allowShow)
             return
         end
 
-        local priceLine, matsLine = PF.Tooltip.BuildTooltipLines(itemId, itemLink, IsTooltipItemBound(tooltip))
-        if not priceLine then
+        local priceLine, matsLine = nil, nil
+        if showDE then
+            priceLine, matsLine = PF.Tooltip.BuildTooltipLines(itemId, itemLink, IsTooltipItemBound(tooltip))
+        end
+
+        local supplyLines = nil
+        if showSupply then
+            local opts = {
+                isShift = IsShiftHeld(),
+                isOnAH = IsHoveringOnAuctionHouse(tooltip),
+            }
+            supplyLines = PF.Tooltip.BuildSupplyTooltipLines(itemId, itemLink, currentTitle, opts)
+            if supplyLines and #supplyLines == 0 then
+                supplyLines = nil
+            end
+        end
+
+        if not priceLine and not supplyLines then
             return
         end
 
@@ -340,25 +627,28 @@ function PF.Tooltip.OnTooltipSetItem(tooltip, tooltipData, allowShow)
             tooltipStates[tooltip] = state
         end
 
-        if state.dePriceFS and state.itemId == itemId then
-            if state.dePriceFS.SetText then
-                pcall(state.dePriceFS.SetText, state.dePriceFS, priceLine)
-            end
-            if matsLine then
-                if state.deMatsFS and state.deMatsFS.SetText then
-                    pcall(state.deMatsFS.SetText, state.deMatsFS, matsLine)
-                    ApplySmallFont(tooltip, state.deMatsFS)
-                elseif tooltip.AddLine then
-                    pcall(tooltip.AddLine, tooltip, matsLine, 0.78, 0.78, 0.78, true)
-                    local numLines = tooltip.NumLines and tooltip:NumLines() or 0
-                    state.deMatsFS = GetLeftFontString(tooltip, numLines)
-                    ApplySmallFont(tooltip, state.deMatsFS)
+        local sameItem = (state.itemId == itemId)
+
+        -- Render or update DE lines independently
+        if priceLine then
+            if state.dePriceFS and sameItem then
+                if state.dePriceFS.SetText then
+                    pcall(state.dePriceFS.SetText, state.dePriceFS, priceLine)
                 end
-            elseif state.deMatsFS and state.deMatsFS.SetText then
-                pcall(state.deMatsFS.SetText, state.deMatsFS, "")
-            end
-        else
-            if tooltip.AddLine then
+                if matsLine then
+                    if state.deMatsFS and state.deMatsFS.SetText then
+                        pcall(state.deMatsFS.SetText, state.deMatsFS, matsLine)
+                        ApplySmallFont(tooltip, state.deMatsFS)
+                    elseif tooltip.AddLine then
+                        pcall(tooltip.AddLine, tooltip, matsLine, 0.78, 0.78, 0.78, true)
+                        local numLines = tooltip.NumLines and tooltip:NumLines() or 0
+                        state.deMatsFS = GetLeftFontString(tooltip, numLines)
+                        ApplySmallFont(tooltip, state.deMatsFS)
+                    end
+                elseif state.deMatsFS and state.deMatsFS.SetText then
+                    pcall(state.deMatsFS.SetText, state.deMatsFS, "")
+                end
+            elseif tooltip.AddLine then
                 pcall(tooltip.AddLine, tooltip, priceLine, 1, 1, 1)
                 local priceIdx = tooltip.NumLines and tooltip:NumLines() or 0
                 state.dePriceFS = GetLeftFontString(tooltip, priceIdx)
@@ -370,6 +660,53 @@ function PF.Tooltip.OnTooltipSetItem(tooltip, tooltipData, allowShow)
                     ApplySmallFont(tooltip, state.deMatsFS)
                 else
                     state.deMatsFS = nil
+                end
+            end
+        end
+
+        -- Render or update Supply (Writ / Crate / Sealed Writ / Reverse-Lookup) lines independently
+        if supplyLines then
+            state.supplyFS = state.supplyFS or {}
+            if sameItem and #state.supplyFS > 0 then
+                for i, line in ipairs(supplyLines) do
+                    local fs = state.supplyFS[i]
+                    if fs and fs.SetText then
+                        pcall(fs.SetText, fs, line.text)
+                        if line.small then
+                            ApplySmallFont(tooltip, fs)
+                        end
+                    elseif tooltip.AddLine then
+                        pcall(tooltip.AddLine, tooltip, line.text, line.r, line.g, line.b, line.wrap)
+                        local idx = tooltip.NumLines and tooltip:NumLines() or 0
+                        local newFS = GetLeftFontString(tooltip, idx)
+                        state.supplyFS[i] = newFS
+                        if line.small then
+                            ApplySmallFont(tooltip, newFS)
+                        end
+                    end
+                end
+                for i = #supplyLines + 1, #state.supplyFS do
+                    local fs = state.supplyFS[i]
+                    if fs and fs.SetText then
+                        pcall(fs.SetText, fs, "")
+                    end
+                end
+            elseif tooltip.AddLine then
+                state.supplyFS = {}
+                for i, line in ipairs(supplyLines) do
+                    pcall(tooltip.AddLine, tooltip, line.text, line.r, line.g, line.b, line.wrap)
+                    local idx = tooltip.NumLines and tooltip:NumLines() or 0
+                    local fs = GetLeftFontString(tooltip, idx)
+                    state.supplyFS[i] = fs
+                    if line.small then
+                        ApplySmallFont(tooltip, fs)
+                    end
+                end
+            end
+        elseif sameItem and state.supplyFS then
+            for _, fs in ipairs(state.supplyFS) do
+                if fs and fs.SetText then
+                    pcall(fs.SetText, fs, "")
                 end
             end
         end

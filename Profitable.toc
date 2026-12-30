@@ -1,6 +1,6 @@
 ## Interface: 16001
 ## Title: Profitable |cff00ff88(PF)|r
-## Notes: Finds the top 5 most profitable AH, Vendor, Crafting, and Disenchanting plays using PriceCheckerForever data and live order-book verification.
+## Notes: Finds top AH, Vendor, Crafting & Disenchanting plays, plans Profession Leveling, and adds Craftsman's Writs, Waylaid Crates, Merchant's Favor & Fill-Cost Tooltips.
 ## Author: PCF Dev Team
 ## Version: 2.2.5
 ## SavedVariables: Profitable_DB

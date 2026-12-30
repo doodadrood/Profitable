@@ -329,6 +329,24 @@ local function RegisterSlashCommands()
             else
                 print("  |cffaaaaaaNo priced reputation plays found in AH scan.|r")
             end
+        elseif cmd == "writdone" then
+            if arg and arg ~= "" and PF.MarkWritCompleted then
+                local ok, keys = PF.MarkWritCompleted(arg, true)
+                if ok then
+                    print(string.format("|cff00ff88[Profitable]|r Marked |cffffd100%s|r as completed (one-time turn-in).", (keys and (keys.writName or keys.idKey)) or arg))
+                end
+            else
+                print("|cffffcc00[Profitable]|r Usage: /pf writdone <writ name or item ID>")
+            end
+        elseif cmd == "writundo" then
+            if arg and arg ~= "" and PF.MarkWritCompleted then
+                local ok, keys = PF.MarkWritCompleted(arg, false)
+                if ok then
+                    print(string.format("|cff00ff88[Profitable]|r Cleared completion flag for |cffffd100%s|r.", (keys and (keys.writName or keys.idKey)) or arg))
+                end
+            else
+                print("|cffffcc00[Profitable]|r Usage: /pf writundo <writ name or item ID>")
+            end
         elseif cmd == "nonvendor" or cmd == "exportnonvendor" then
             local seedText, count = PF.VendorDatabase.ExportNonVendorableSeed()
             if seedText and count and count > 0 then
@@ -512,4 +530,59 @@ coreFrame:SetScript("OnEvent", function(self, event, loadedAddon)
     pcall(self.UnregisterEvent, self, "PLAYER_LOGIN")
 end)
 
+local activeWritQuestTitles = {}
+
+local function ResolveQuestTitle(questId)
+    if not questId or (PF.IsSecret and PF.IsSecret(questId)) then return nil end
+    if _G.C_QuestLog and _G.C_QuestLog.GetTitleForQuestID then
+        local ok, title = pcall(_G.C_QuestLog.GetTitleForQuestID, questId)
+        if ok and type(title) == "string" and title ~= "" and not (PF.IsSecret and PF.IsSecret(title)) then
+            return title
+        end
+    end
+    return activeWritQuestTitles[questId]
+end
+
+function PF.HandleQuestTurnedIn(questId, titleOverride)
+    if PF.IsSecret and PF.IsSecret(questId) then return false end
+    local title = titleOverride
+    if type(title) ~= "string" or title == "" then
+        title = ResolveQuestTitle(questId)
+    end
+    if questId then
+        activeWritQuestTitles[questId] = nil
+    end
+    if type(title) ~= "string" or title == "" or (PF.IsSecret and PF.IsSecret(title)) then
+        return false
+    end
+    if title:find("^Craftsman's Writ:%s*.+") and PF.MarkWritCompleted then
+        local ok = PF.MarkWritCompleted(title, true)
+        if ok then
+            print(string.format("|cff00ff88[Profitable]|r Recorded one-time writ turn-in: |cffffd100%s|r", title))
+            return true
+        end
+    end
+    return false
+end
+
+local questEventFrame = CreateFrame("Frame")
+if questEventFrame.RegisterEvent then
+    pcall(questEventFrame.RegisterEvent, questEventFrame, "QUEST_ACCEPTED")
+    pcall(questEventFrame.RegisterEvent, questEventFrame, "QUEST_TURNED_IN")
+end
+questEventFrame:SetScript("OnEvent", function(_, event, arg1, arg2)
+    if event == "QUEST_ACCEPTED" then
+        local qId = (type(arg1) == "number" and arg1) or (type(arg2) == "number" and arg2) or nil
+        if qId and not (PF.IsSecret and PF.IsSecret(qId)) then
+            local title = ResolveQuestTitle(qId)
+            if type(title) == "string" and title:find("^Craftsman's Writ:%s*.+") then
+                activeWritQuestTitles[qId] = title
+            end
+        end
+    elseif event == "QUEST_TURNED_IN" then
+        PF.HandleQuestTurnedIn(arg1)
+    end
+end)
+
 PF.coreFrame = coreFrame
+PF.questEventFrame = questEventFrame

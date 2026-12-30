@@ -1088,26 +1088,61 @@ local function RenderLevelingOrRepHeaderAndExplanation(opp)
                 ))
             end
             if detailFrame.descText then
-                detailFrame.descText:SetText(string.format(
-                    "Goal Plan for |cff00ccff%s|r.\nComplete |cff00ff88%dx|r of %s to earn +%d %s.\nTurn in to: |cffffd100%s|r",
-                    factionName,
-                    opp.turnInsNeeded or 1,
-                    opp.outputLink or opp.recipeName or "Turn-In",
-                    opp.totalReward or 0,
-                    (opp.rewardKind == "CURRENCY") and (opp.currencyName or "Currency") or "Reputation",
-                    npcStr
-                ))
+                if opp.isMultiStepPlan and type(opp.steps) == "table" and #opp.steps > 0 then
+                    local lines = {
+                        string.format("One-time-aware Goal Plan for |cff00ccff%s|r (turn in to |cffffd100%s|r):", factionName, npcStr),
+                    }
+                    for idx, step in ipairs(opp.steps) do
+                        if step.kind == "CRATE_RECEIPT" then
+                            table.insert(lines, string.format(
+                                "  %d. %dx %s -> %dx Receipt (+%d Rep, %s)",
+                                idx,
+                                step.turnIns or 1,
+                                step.title or "Waylaid Crate",
+                                step.receiptsNeeded or 1,
+                                math.floor((step.repGained or 0) + 0.5),
+                                fmtColor(step.cost, true)
+                            ))
+                        else
+                            table.insert(lines, string.format(
+                                "  %d. 1x %s (+%d Rep, %s) |cffaaaaaa[One-Time]|r",
+                                idx,
+                                step.title or "Craftsman's Writ",
+                                math.floor((step.repGained or 0) + 0.5),
+                                fmtColor(step.cost, true)
+                            ))
+                        end
+                    end
+                    if (opp.shortfallRep or 0) > 0 then
+                        table.insert(lines, string.format("|cffffcc00Shortfall:|r %d Rep remaining (need more uncompleted writs or priced crates).", math.floor(opp.shortfallRep + 0.5)))
+                    end
+                    detailFrame.descText:SetText(table.concat(lines, "\n"))
+                else
+                    detailFrame.descText:SetText(string.format(
+                        "Goal Plan for |cff00ccff%s|r.\nComplete |cff00ff88%dx|r of %s to earn +%d %s.\nTurn in to: |cffffd100%s|r",
+                        factionName,
+                        opp.turnInsNeeded or 1,
+                        opp.outputLink or opp.recipeName or "Turn-In",
+                        opp.totalReward or 0,
+                        (opp.rewardKind == "CURRENCY") and (opp.currencyName or "Currency") or "Reputation",
+                        npcStr
+                    ))
+                end
             end
         elseif opp.supplyKind == "CRATE" then
             local turnIns = opp.turnInsNeeded or 1
             local qtyPrefix = (turnIns > 1) and string.format("%dx ", turnIns) or ""
             if detailFrame.titleText then
+                local readyTag = (PF.ReputationEngine and PF.ReputationEngine.IsPlayReadyInBags and PF.ReputationEngine.IsPlayReadyInBags(opp))
+                    and " |cff00ff00[Ready]|r"
+                    or ""
                 detailFrame.titleText:SetText(string.format(
-                    "%s%s  |cff00ff88+%d %s|r  |cffaaaaaa(%s)|r",
+                    "%s%s  |cff00ff88+%d %s|r%s  |cffaaaaaa(%s)|r",
                     qtyPrefix,
                     opp.outputLink or opp.crateName or "Waylaid Crate",
                     opp.favorReward or 0,
                     opp.currencyName or "Favor",
+                    readyTag,
                     opp.tier or "Crate"
                 ))
             end
@@ -1145,12 +1180,16 @@ local function RenderLevelingOrRepHeaderAndExplanation(opp)
             local methodLabel = (opp.acquireMethod == "CRAFT") and "Craft" or "Buy"
             local skillNote = opp.givesSkillUp and " |cff00ff00[+Skill]|r" or ""
             if detailFrame.titleText then
+                local readyTag = (PF.ReputationEngine and PF.ReputationEngine.IsPlayReadyInBags and PF.ReputationEngine.IsPlayReadyInBags(opp))
+                    and " |cff00ff00[Ready]|r"
+                    or ""
                 detailFrame.titleText:SetText(string.format(
-                    "%s%s  |cff00ccff+%d Rep|r%s  |cffaaaaaa(%s)|r",
+                    "%s%s  |cff00ccff+%d Rep|r%s%s  |cffaaaaaa(%s)|r",
                     qtyPrefix,
                     opp.outputLink or opp.writName or "Craftsman's Writ",
                     opp.repReward or 0,
                     skillNote,
+                    readyTag,
                     opp.tier or "Writ"
                 ))
             end
@@ -1167,8 +1206,11 @@ local function RenderLevelingOrRepHeaderAndExplanation(opp)
                 ))
             end
             if detailFrame.descText then
+                local goldNote = (opp.goldPayout and opp.goldPayout > 0)
+                    and string.format(" (plus %s payout)", fmtColor(opp.goldPayout, true))
+                    or ""
                 local lines = {
-                    string.format("Deliver %dx |cffffd100%s|r with this writ to |cffffd100%s|r for |cff00ccff+%d %s Rep|r.", opp.quantity or 1, opp.targetItemName or "Item", npcStr, opp.repReward or 0, factionName),
+                    string.format("One-time turn-in: Deliver %dx |cffffd100%s|r with this writ to |cffffd100%s|r for |cff00ccff+%d %s Rep|r%s.", opp.quantity or 1, opp.targetItemName or "Item", npcStr, opp.repReward or 0, factionName, goldNote),
                 }
                 if opp.acquireMethod == "CRAFT" and opp.ahItemCost and opp.craftItemCost then
                     table.insert(lines, string.format("|cff00ff88Craft Savings:|r Crafting costs %s vs %s on AH (saves %s)%s.",
@@ -1335,7 +1377,9 @@ function PF.DetailWindow.RefreshIfShown()
     if not opp then return end
 
     -- Show/hide the interactive Craft/Turn-In Quantity Adjuster bar
-    local showQtyBar = ((opp.isLevelingPlay and not opp.isRoadmap) or opp.isReputationPlay or opp.isSupplyPlay) == true
+    -- Hidden for one-time Craftsman's Writs and multi-step Rep Goal Plans (kept for repeatable Crates, Currency Goals & Leveling).
+    local isOneTimeOrMultiStep = (opp.isOneTime == true or opp.supplyKind == "WRIT" or opp.isMultiStepPlan == true)
+    local showQtyBar = (not isOneTimeOrMultiStep and ((opp.isLevelingPlay and not opp.isRoadmap) or opp.isReputationPlay or opp.isSupplyPlay)) == true
     if detailFrame.qtyBar then
         if showQtyBar then
             detailFrame.qtyBar:Show()

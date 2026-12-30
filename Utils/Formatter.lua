@@ -228,20 +228,26 @@ function PF.Formatter.GetPlayerGold()
 end
 
 function PF.Formatter.GetInventoryCount(itemId, includeBank)
-    if not itemId or itemId <= 0 then return 0 end
+    if not itemId or (PF.IsSecret and PF.IsSecret(itemId)) then return 0 end
+    if type(itemId) ~= "number" or itemId ~= itemId or itemId <= 0 or itemId >= math.huge then return 0 end
+    itemId = math.floor(itemId)
     if _G.C_Item and _G.C_Item.GetItemCount then
         local ok, count = pcall(_G.C_Item.GetItemCount, itemId, includeBank == true, false, false)
-        if ok and type(count) == "number" then
+        if ok and not (PF.IsSecret and PF.IsSecret(count)) and type(count) == "number" and count == count and count >= 0 and count < math.huge then
             return math.floor(count)
         end
     end
     if _G.GetItemCount then
         local ok, count = pcall(_G.GetItemCount, itemId, includeBank == true)
-        if ok and type(count) == "number" then
+        if ok and not (PF.IsSecret and PF.IsSecret(count)) and type(count) == "number" and count == count and count >= 0 and count < math.huge then
             return math.floor(count)
         end
     end
     return 0
+end
+
+function PF.Formatter.GetBagCount(itemId)
+    return PF.Formatter.GetInventoryCount(itemId, false)
 end
 
 function PF.Formatter.BuildItemLink(itemId, itemName, quality, existingLink)
