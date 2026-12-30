@@ -2,7 +2,7 @@
 ## Title: Profitable |cff00ff88(PF)|r
 ## Notes: Finds top AH, Vendor, Crafting & Disenchanting plays, plans Profession Leveling, and adds Craftsman's Writs, Waylaid Crates, Merchant's Favor & Fill-Cost Tooltips.
 ## Author: PCF Dev Team
-## Version: 2.2.5
+## Version: 2.3.0
 ## SavedVariables: Profitable_DB
 ## OptionalDeps: PriceCheckerForever, TradeSkillMaster, Auctionator
 ## X-Curse-Project-ID: 1810976
